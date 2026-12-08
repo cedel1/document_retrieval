@@ -40,7 +40,7 @@ def test_from_identifier_should_build_document_with_page_objects(monkeypatch, do
 
 
 def test_extract_document_uuid_from_url_should_return_uuid_for_library_url(document_url):
-    library = SimpleNamespace(server_type=Kramerius5ServerType())
+    library = SimpleNamespace(server_type=Kramerius5ServerType(base_api_url="https://example.com/api/v5.0/"))
 
     document_uuid = DSMODocumentFactory._extract_document_uuid_from_url(document_url, library)
 
@@ -48,7 +48,7 @@ def test_extract_document_uuid_from_url_should_return_uuid_for_library_url(docum
 
 
 def test_extract_document_uuid_from_url_should_raise_when_missing_uuid():
-    library = SimpleNamespace(server_type=Kramerius5ServerType())
+    library = SimpleNamespace(server_type=Kramerius5ServerType(base_api_url="https://example.com/api/v5.0/"))
 
     with pytest.raises(ValueError, match="Could not extract document UUID"):
         DSMODocumentFactory._extract_document_uuid_from_url("https://example.com/no-uuid-here", library)
@@ -60,7 +60,7 @@ def test_from_url_should_discover_pages_when_not_provided(
 
     document = DSMODocumentFactory.from_url(
         dsmo_library_with_kramerius_5_server,
-        Kramerius5ServerType(),
+        Kramerius5ServerType(base_api_url="https://example.com/api/v5.0/"),
         document_url,
         page_detail_url="https://example.com/detail",
         output_dir="tmp",
@@ -82,7 +82,7 @@ def test_from_url_should_use_explicit_page_detail_url(dsmo_library_with_krameriu
 
     DSMODocumentFactory.from_url(
         dsmo_library_with_kramerius_5_server,
-        Kramerius5ServerType(),
+        Kramerius5ServerType(base_api_url="https://example.com/api/v5.0/"),
         document_url,
         page_detail_url="https://explicit.example.com/detail",
         output_dir="tmp",
@@ -95,7 +95,7 @@ def test_from_url_should_return_empty_title_when_get_document_title_raises_value
     dsmo_library_with_kramerius_5_server, document_url
 ):
     """Tests that the document title is returned as an empty string when the underlying method raises a ValueError."""
-    server_instance = Kramerius5ServerType()
+    server_instance = Kramerius5ServerType(base_api_url="https://example.com/api/v5.0/")
 
     with patch.object(server_instance, "get_document_title", side_effect=ValueError):
         document = DSMODocumentFactory.from_url(
@@ -113,7 +113,7 @@ def test_from_url_should_return_empty_subtitle_when_get_document_subtitle_raises
     dsmo_library_with_kramerius_5_server, document_url
 ):
     """Tests that the document subtitle is returned as an empty string when the underlying method raises a ValueError."""
-    server_instance = Kramerius5ServerType()
+    server_instance = Kramerius5ServerType(base_api_url="https://example.com/api/v5.0/")
 
     with patch.object(server_instance, "get_document_subtitle", side_effect=ValueError):
         document = DSMODocumentFactory.from_url(

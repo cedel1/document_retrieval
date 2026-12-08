@@ -16,13 +16,14 @@ class DSMOLibrary(BaseLibrary):
     """Concrete DSMO library/server that a specific document is hosted on."""
 
     BASE_URL = "https://digitalnistudovna.army.cz/"
+    BASE_LIBRARY_API_URL = "https://digitalnistudovna.mo.gov.cz/search/api/v5.0/"
 
     library_name = "Library_DSMO"
 
     server_urls: list[str] = ["https://www.digitalniknihovna.cz/dsmo/", BASE_URL]
     server_type: BaseServerType = Kramerius5ServerType  # NOSONAR  # subclass of BaseServerType
     page_detail_url: str = BASE_URL
-    base_api_url: str = BASE_URL
+    base_api_url: str = BASE_LIBRARY_API_URL
 
     def __init__(self, document_url: Optional[str] = None) -> None:
         """Initialize the DSMO library definition.
@@ -64,7 +65,7 @@ class DSMOLibrary(BaseLibrary):
         """
         output_path = str(Path(output_dir + "/" + self.library_name))
         with DSMOLibrary.server_type(  # NOSONAR  # creates instance of BaseServerType subclass
-            allow_insecure=allow_insecure
+            allow_insecure=allow_insecure, base_api_url=self.base_api_url
         ) as server_instance:
             return DSMODocumentFactory.from_url(
                 library=self,

@@ -1,5 +1,6 @@
 """Tests for the Kramerius 5 server implementation."""
 
+from copy import deepcopy
 from unittest.mock import Mock, patch
 
 import pytest
@@ -21,12 +22,73 @@ from test.servers.fixtures import (
 
 def test_init_should_match_kramerius_5_configuration(kramerius_5_server):
     """Test that Kramerius 5 server metadata matches expected configuration."""
-    server = Kramerius5ServerType()
+    server = Kramerius5ServerType(base_api_url="https://example.com/api/v5.0/")
 
     assert server.server_type == "kramerius"
     assert server.server_version == 5
     assert "dom_selenium" in server.document_info_methods
     assert server.document_info_methods["dom_selenium"]["page_search"]["id"].pattern == r"page-id-(uuid:[a-f0-9-]+)"
+
+
+def test_init_should_require_library_endpoint():
+    with pytest.raises(TypeError, match="base_api_url"):
+        Kramerius5ServerType()
+
+
+@pytest.mark.parametrize("base_api_url", ["", " \t\n", None, 123])
+def test_init_should_reject_invalid_library_endpoint(base_api_url):
+    with pytest.raises(ValueError, match="non-empty 'base_api_url'"):
+        Kramerius5ServerType(base_api_url=base_api_url)
+
+
+@pytest.mark.parametrize("configured_path", [False, True])
+@pytest.mark.parametrize("allow_insecure", [False, True])
+def test_get_document_pages_should_use_library_endpoint_for_rest_requests(
+    document_url, configured_path, allow_insecure
+):
+    server = Kramerius5ServerType(allow_insecure, base_api_url="https://library.example.com/custom/api/")
+    document_response = Mock()
+    document_response.json.return_value = {"response": {"docs": [{"dc.title": "Document title"}]}}
+    pages_response = Mock()
+    pages_response.json.return_value = {"response": {"docs": [{"PID": "page-1", "rels_ext_index": [0]}]}}
+
+    with patch(
+        "src.helper_services.rest_api_getter.requests.get", side_effect=[document_response, pages_response]
+    ) as get:
+        if configured_path:
+            pages = server._get_configured_information(document_url, "get_pages", "page_search", (None, False))
+        else:
+            pages = server.get_document_pages(document_url)
+
+    assert pages == ["page-1"]
+    assert [call.args[0] for call in get.call_args_list] == [
+        "https://library.example.com/custom/api/"
+        "search?fl=PID,dostupnost,fedora.model,dc.title,datum_str,dc.creator,rels_ext_index,details,"
+        "dnnt-labels&q=PID:uuid\\:12345678-1234-1234-1234-123456789abc"
+        "&sort=datum_str asc,fedora.model asc,dc.title asc&rows=10000&start=0",
+        "https://library.example.com/custom/api/"
+        "search?fl=PID,dostupnost,fedora.model,dc.title,dnnt-labels,details,rels_ext_index,model_path&"
+        'q=parent_pid:"uuid:12345678-1234-1234-1234-123456789abc"&rows=4000&start=0',
+    ]
+    assert all(call.kwargs["verify"] is not allow_insecure for call in get.call_args_list)
+    assert server.get_document_title(document_url) == "Document title"
+
+
+def test_set_next_getter_should_isolate_library_endpoints():
+    original_methods = deepcopy(Kramerius5ServerType.document_info_methods)
+    first = Kramerius5ServerType(base_api_url="https://first.example.com/api/")
+    second = Kramerius5ServerType(True, base_api_url="https://second.example.com/api/")
+
+    for server in (first, second, first):
+        server.active_getter_instance = None
+        server.set_next_getter()
+        assert isinstance(server.active_getter_instance, RestApiGetterMethod)
+        assert server.active_getter_instance.base_api_url == server.base_api_url
+        assert server.active_getter_instance.allow_insecure is server.allow_insecure
+        assert server._getter_params("dom_selenium") == {"allow_insecure": server.allow_insecure}
+
+    assert "base_api_url" not in Kramerius5ServerType.document_info_methods["rest_api"]["instance_params"]
+    assert Kramerius5ServerType.document_info_methods == original_methods
 
 
 def test_get_document_pages_should_use_helper_class_and_return_values(
