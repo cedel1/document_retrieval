@@ -22,12 +22,9 @@ class Kramerius5ServerType(BaseServerType):
     document_identifier_url_pattern = re.compile(r"(uuid:[a-f0-9-]+)")
 
     document_info_methods: dict[str, dict[str, Any]] = {
-        # The rest_api makes assumptions about a concrete Kramerius server - revisit when more libraries/servers
-        # are added.
         "rest_api": {
             "instance_params": {
                 "identifier_pattern": document_identifier_url_pattern,
-                "base_api_url": "https://digitalnistudovna.mo.gov.cz/search/api/v5.0/",
                 "document_api_url": (
                     "search?fl=PID,dostupnost,fedora.model,dc.title,datum_str,dc.creator,rels_ext_index,details,"
                     "dnnt-labels&q=PID:{}&sort=datum_str asc,fedora.model asc,dc.title "
@@ -71,6 +68,28 @@ class Kramerius5ServerType(BaseServerType):
             ),
         },
     }
+
+    def __init__(self, allow_insecure: bool = False, *, base_api_url: str) -> None:
+        """Initialize a Kramerius server using its library's REST endpoint.
+
+        Args:
+            allow_insecure: Whether certificate validation is disabled for getters.
+            base_api_url: Library-specific REST API base URL, including its trailing slash.
+
+        Raises:
+            ValueError: If base_api_url is not a non-empty string.
+        """
+        if not isinstance(base_api_url, str) or not base_api_url.strip():
+            raise ValueError("Kramerius5ServerType requires a non-empty 'base_api_url'")
+        super().__init__(allow_insecure=allow_insecure)
+        self.base_api_url = base_api_url
+
+    def _getter_params(self, method_name: str) -> dict[str, Any]:
+        """Inject the library endpoint into fresh REST parameters without changing shared defaults."""
+        params = super()._getter_params(method_name)
+        if method_name == "rest_api":
+            params["base_api_url"] = self.base_api_url
+        return params
 
     def get_document_pages(self, document_url: str) -> str | list[str] | None:
         """Get the set of document pages available for Kramerius 5 servers.

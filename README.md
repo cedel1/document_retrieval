@@ -207,6 +207,17 @@ The current implementation includes a library model for the DSMO archive and Kra
 architecture is designed so additional repositories can be added by registering another library model in
 `src/library_models/factories/library_factory.py`.
 
+Library models own installation-specific REST API base URLs: DSMO defines its endpoint in
+`DSMOLibrary.BASE_LIBRARY_API_URL`, exposed through `base_api_url`. Kramerius server types own the shared query templates and
+retrieval logic. When preprocessing, the library passes its endpoint into the server. Direct callers must also supply
+the required keyword-only argument:
+
+```python
+server = Kramerius5ServerType(base_api_url=library.base_api_url, allow_insecure=False)
+```
+
+This is an internal library definition, not a CLI or TOML setting.
+
 ## Testing
 
 The project includes a comprehensive test suite using pytest. To run the tests:

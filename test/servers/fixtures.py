@@ -44,7 +44,7 @@ def document_info_methods_mock(getter_params):
 
 @pytest.fixture
 def kramerius_5_server(document_info_methods_mock):
-    server = Kramerius5ServerType()
+    server = Kramerius5ServerType(base_api_url="https://example.com/api/v5.0/")
     server.document_info_methods = document_info_methods_mock
 
     return server
