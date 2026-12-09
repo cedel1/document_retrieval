@@ -6,6 +6,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import List, Optional
 
+from pathvalidate import sanitize_filename
+
 
 class BaseDocumentPage(ABC):
     """Abstract representation of a single page within a document."""
@@ -36,7 +38,7 @@ class BaseDocumentPage(ABC):
 
     @property
     def output_base(self) -> Path:
-        """Return the filesystem base path used for the downloaded page output.
+        """Return the page output path with a cross-platform filename and unchanged directory.
 
         Args:
             None: This property does not accept arguments.
@@ -44,7 +46,7 @@ class BaseDocumentPage(ABC):
         Returns:
             Path: The page-specific base output path; inside ``images_subfolder`` when it is set.
         """
-        filename = f"page_{self.index:03d}_{self.identifier}"
+        filename = sanitize_filename(f"page_{self.index:03d}_{self.identifier}".replace(":", "_"), platform="universal")
         images_dir = self.output_dir / self.images_subfolder if self.images_subfolder else self.output_dir
         return images_dir / filename[:64]
 
@@ -65,13 +67,18 @@ class BaseDocumentPage(ABC):
         dezoomify_path: str = "dezoomify-rs",
         dezoomify_args: Optional[List[str]] = None,
         allow_insecure: bool = False,
+        *,
+        download_delay_min: int = 1,
+        download_delay_max: int = 10,
     ) -> bool:
-        """Download the current page with the dezoomify tool.
+        """Download the current page using its supported image method.
 
         Args:
             dezoomify_path: Path or command name of the dezoomify executable.
             dezoomify_args: Optional additional command-line arguments.
             allow_insecure: Whether certificate validation is disabled for the download.
+            download_delay_min: Minimum integer seconds before attempting the page.
+            download_delay_max: Maximum integer seconds before attempting the page.
 
         Returns:
             bool: True when the page download succeeds, otherwise False.

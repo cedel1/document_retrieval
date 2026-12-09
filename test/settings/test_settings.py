@@ -9,7 +9,6 @@ from src.settings.settings import (
     ConfigError,
     Settings,
     find_config,
-    is_positive_int,
     load_config,
     resolve_settings,
     validate_images_subfolder_arg,
@@ -17,35 +16,59 @@ from src.settings.settings import (
 from .fixtures import LIBRARY_NAME, known_libraries, write_config, cli_args
 
 
-@pytest.mark.parametrize(
-    "input_value, expected_value",
-    [
-        (5, 5),
-        (1, 1),
-        ("5", 5),
-        ("1", 1),
-        (None, None),
-    ],
-)
-def test_is_positive_int_should_return_value_for_valid_input(input_value, expected_value):
-    """Tests that is_positive_int returns correct value when the validation succeeds."""
-    assert is_positive_int(input_value) == expected_value
+@pytest.mark.parametrize("scope", ["", "[library.Library_DSMO]\n"])
+@pytest.mark.parametrize("key", ["download_delay_min", "download_delay_max"])
+@pytest.mark.parametrize("value", ["-1", "1.5", "1.0", "true", '"2"'])
+def test_load_config_should_reject_invalid_delay_values(write_config, known_libraries, scope, key, value):
+    with pytest.raises(ConfigError, match="non-negative integer"):
+        load_config(write_config(f"{scope}{key} = {value}"), known_libraries)
+
+
+@pytest.mark.parametrize("minimum, maximum", [(0, 0), (1, 10), (3, 5)])
+def test_resolve_settings_should_load_integer_download_delays(
+    write_config, known_libraries, cli_args, minimum, maximum
+):
+    config = load_config(
+        write_config(f"download_delay_min = {minimum}\ndownload_delay_max = {maximum}"), known_libraries
+    )
+    settings = resolve_settings(cli_args(), config)
+
+    assert settings.download_delay_for(LIBRARY_NAME) == (minimum, maximum)
 
 
 @pytest.mark.parametrize(
-    "input_value",
+    "cli, expected",
     [
-        "abc",
-        2.3,
-        -1,
-        -2.1,
-        0,
+        ({}, (3, 7)),
+        ({"download_delay_min": 4}, (4, 7)),
+        ({"download_delay_max": 9}, (3, 9)),
+        ({"download_delay_min": 0, "download_delay_max": 0}, (0, 0)),
     ],
 )
-def test_is_positive_int_should_raise_for_invalid_input(input_value):
-    """Tests that is_positive_int raises when the validation does not succeed."""
-    with pytest.raises(ArgumentTypeError):
-        is_positive_int(input_value)
+def test_resolve_settings_should_apply_delay_precedence_per_bound(cli_args, cli, expected):
+    config = {
+        "download_delay_min": 1,
+        "download_delay_max": 10,
+        "library": {LIBRARY_NAME: {"download_delay_min": 3, "download_delay_max": 7}},
+    }
+
+    settings = resolve_settings(cli_args(**cli), config)
+
+    assert settings.download_delay_for(LIBRARY_NAME) == expected
+
+
+@pytest.mark.parametrize(
+    "config, cli",
+    [
+        ({"download_delay_min": 11}, {}),
+        ({"library": {LIBRARY_NAME: {"download_delay_min": 11}}}, {}),
+        ({"library": {LIBRARY_NAME: {"download_delay_min": 3}}}, {"download_delay_max": 2}),
+        ({}, {"download_delay_min": 5, "download_delay_max": 4}),
+    ],
+)
+def test_resolve_settings_should_reject_inverted_resolved_delay_ranges(cli_args, config, cli):
+    with pytest.raises(ConfigError, match="must not exceed"):
+        resolve_settings(cli_args(**cli), config)
 
 
 def test_find_config_should_return_explicit_path_when_file_exists(write_config, tmp_path):

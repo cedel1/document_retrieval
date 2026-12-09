@@ -29,6 +29,12 @@ output = "output"
 # document folder). Default: not set, images go directly into the document folder. --images-subfolder overrides this.
 # images_subfolder = "images"
 
+# Random integer seconds before each page attempt (defaults: 1 through 10, inclusive).
+# Nonnegative integers only; minimum must not exceed maximum. Set both to 0 to disable the delay.
+# --download-delay-min / --download-delay-max override the matching bound, including library tables.
+# download_delay_min = 1
+# download_delay_max = 10
+
 # dezoomify-rs executable (default: "dezoomify-rs", looked up on PATH) and extra arguments for it.
 # A path with a directory part, e.g. "./bin/dezoomify-rs", is relative to this file's directory.
 # dezoomify_path = "/usr/local/bin/dezoomify-rs"
@@ -39,3 +45,7 @@ output = "output"
 # dezoomify_args = ["--max-width", "4000"]
 # allow_insecure = true
 # images_subfolder = "images"
+
+# [library.Library_VSUP]
+# download_delay_min = 3
+# download_delay_max = 5

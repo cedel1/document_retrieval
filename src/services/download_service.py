@@ -7,13 +7,28 @@ import random
 import re
 import subprocess
 import time
+from pathlib import Path
 from typing import List, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
-from src.helper_services.base_getter import SSL_ERROR_HINT
+import requests
+
+from src.helper_services.base_getter import CertificateValidationError, SSL_ERROR_HINT
+from src.helpers.validators import is_non_negative_int
+from src.services.http_service import HttpService
 from src.settings.settings import ACCEPT_INVALID_CERTS_ARG
 
 logger = logging.getLogger(__name__)
+
+FULL_IMAGE_EXTENSIONS = {
+    "image/jpeg": (".jpg", ".jpeg", ".jpe", ".jfif"),
+    "image/png": (".png",),
+    "image/tiff": (".tif", ".tiff"),
+    "image/jp2": (".jp2", ".jpg2"),
+    "image/webp": (".webp",),
+    "image/gif": (".gif",),
+    "image/bmp": (".bmp",),
+}
 
 
 def _is_certificate_discovery_failure(stderr: str) -> bool:
@@ -72,7 +87,7 @@ class DownloadService:
             return False
 
     @staticmethod
-    def random_delay(min_seconds: float = 1.0, max_seconds: float = 10.0) -> None:
+    def random_delay(min_seconds: int = 1, max_seconds: int = 10) -> None:
         """Sleep for a random delay to avoid hammering the remote service.
 
         Args:
@@ -82,9 +97,65 @@ class DownloadService:
         Returns:
             None: The method pauses execution for a random interval.
         """
-        delay = random.uniform(min_seconds, max_seconds)
-        logger.info("Waiting %.2f seconds before next download...", delay)
-        time.sleep(delay)
+        if not is_non_negative_int(min_seconds) or not is_non_negative_int(max_seconds) or min_seconds > max_seconds:
+            raise ValueError("Download delays must be non-negative integers with minimum <= maximum")
+        if max_seconds:
+            delay = random.randint(min_seconds, max_seconds)
+            logger.info("Waiting %d seconds before next download...", delay)
+            time.sleep(delay)
+
+    @staticmethod
+    # pylint: disable-next=too-many-locals
+    def retrieve_image(
+        image_url: str,
+        output_base: str,
+        image_type: str,
+        allow_insecure: bool = False,
+        *,
+        document_url: str,
+    ) -> bool:
+        """Stream an image, preserving a compatible URL suffix or using the format's default.
+
+        Reserve the partial before checking the destination to coordinate cooperating downloaders.
+        """
+        extensions = FULL_IMAGE_EXTENSIONS.get(image_type)
+        if extensions is None:
+            logger.warning("Unsupported full image type %r for %s", image_type, image_url)
+            return False
+        source_extension = Path(unquote(urlparse(image_url).path)).suffix
+        target = Path(
+            str(output_base) + (source_extension if source_extension.lower() in extensions else extensions[0])
+        )
+        partial = target.with_name(target.name + ".part")
+        created_partial = False
+        try:
+            with partial.open("xb") as output:
+                created_partial = True
+                if target.exists():
+                    raise FileExistsError(f"Image already exists: {target}")
+                with HttpService.get(image_url, document_url, allow_insecure, stream=True) as response:
+                    content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                    if content_type != image_type:
+                        raise ValueError(f"Expected {image_type}, received {content_type!r} from {image_url}")
+                    downloaded = 0
+                    for chunk in response.iter_content(chunk_size=64 * 1024):
+                        output.write(chunk)
+                        downloaded += len(chunk)
+                    if not downloaded:
+                        raise ValueError(f"Empty image response from {image_url}")
+            partial.replace(target)
+            created_partial = False
+            logger.info("Full-resolution image downloaded to %s", target)
+            return True
+        except CertificateValidationError:
+            return False
+        except (ValueError, OSError, requests.RequestException) as error:
+            logger.exception("Could not download image %s: %s", image_url, error)
+            return False
+        finally:
+            # Only remove a partial file we created; "xb" may fail because another file already exists.
+            if created_partial:
+                partial.unlink(missing_ok=True)
 
     @staticmethod
     # pylint: disable-next=too-many-arguments
@@ -96,6 +167,8 @@ class DownloadService:
         allow_insecure: bool = False,
         *,
         document_url: Optional[str] = None,
+        download_delay_min: int = 1,
+        download_delay_max: int = 10,
     ) -> bool:
         """Download the dezoomified image for one page UUID.
 
@@ -107,6 +180,8 @@ class DownloadService:
             allow_insecure: When True, ``--accept-invalid-certs`` is passed to dezoomify-rs (unless already
                 present in ``dezoomify_args``); otherwise certificates are validated, which is its default.
             document_url: Document or page URL used to identify certificate failures in warnings.
+            download_delay_min: Minimum integer seconds before downloading.
+            download_delay_max: Maximum integer seconds before downloading.
 
         Returns:
             bool: True when the image download succeeds, otherwise False.
@@ -125,7 +200,7 @@ class DownloadService:
         logger.info("Using dezoomify-rs to download image from: %s", properties_download_url)
 
         try:
-            DownloadService.random_delay()  # Random delay to avoid hammering the server
+            DownloadService.random_delay(download_delay_min, download_delay_max)
             logger.debug("Dezoomify-args: %s", dezoomify_args)
             result = subprocess.run(
                 [dezoomify_path, *dezoomify_args, properties_download_url, output_base],

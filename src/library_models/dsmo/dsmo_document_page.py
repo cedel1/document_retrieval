@@ -5,29 +5,16 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
-from src.library_models.base.base_document_page import BaseDocumentPage
+from src.library_models.kramerius.kramerius_document_page import KrameriusDocumentPage
 from src.services.download_service import DownloadService
 
 logger = logging.getLogger(__name__)
 
 
-class DSMODocumentPage(BaseDocumentPage):
+class DSMODocumentPage(KrameriusDocumentPage):
     """Concrete page object containing page metadata and output configuration."""
 
     page_properties_download_url = "{page_detail_url}search/zoomify/{page_uuid}/ImageProperties.xml"
-
-    @staticmethod
-    def get_page_url(page_id: str, document_url: str) -> str:
-        """Return a page-specific URL for a given page UUID and document base URL.
-
-        Args:
-            page_id: UUID of the page to be opened.
-            document_url: Base URL of the document.
-
-        Returns:
-            str: A page-specific URL with the page UUID included as a query parameter.
-        """
-        return f"{document_url}?page={page_id}"
 
     def get_page_download_url(self, page_id: str) -> str:
         """Return the download URL for a given page UUID.
@@ -49,6 +36,9 @@ class DSMODocumentPage(BaseDocumentPage):
         dezoomify_path: str = "dezoomify-rs",
         dezoomify_args: Optional[List[str]] = None,
         allow_insecure: bool = False,
+        *,
+        download_delay_min: int = 1,
+        download_delay_max: int = 10,
     ) -> bool:
         """Download the current page using the dezoomify image pipeline.
 
@@ -56,6 +46,8 @@ class DSMODocumentPage(BaseDocumentPage):
             dezoomify_path: Path or command name of the dezoomify executable.
             dezoomify_args: Optional additional command-line arguments.
             allow_insecure: Whether certificate validation is disabled for the download.
+            download_delay_min: Minimum integer seconds before attempting the page.
+            download_delay_max: Maximum integer seconds before attempting the page.
 
         Returns:
             bool: True when the page download succeeds, otherwise False.
@@ -68,5 +60,7 @@ class DSMODocumentPage(BaseDocumentPage):
                 dezoomify_args or [],
                 allow_insecure,
                 document_url=self.page_url,
+                download_delay_min=download_delay_min,
+                download_delay_max=download_delay_max,
             )
         )

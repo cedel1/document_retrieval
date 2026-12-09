@@ -33,7 +33,7 @@ class BaseLibrary(ABC, Singleton, metaclass=BaseMetaClass):
     library_name = "Library_Base"
 
     server_urls: list[str] = []
-    server_type: Optional[BaseServerType] = None
+    server_type: Optional[type[BaseServerType]] = None
     page_detail_url: str = ""
     base_api_url = ""
 
@@ -154,6 +154,8 @@ class BaseLibrary(ABC, Singleton, metaclass=BaseMetaClass):
                     dezoomify_path=additional_args["dezoomify-path"],
                     dezoomify_args=additional_args["dezoomify-args"],
                     allow_insecure=allow_insecure,
+                    download_delay_min=additional_args.get("download-delay-min", 1),
+                    download_delay_max=additional_args.get("download-delay-max", 10),
                 ):
                     succeeded += 1
                 else:
