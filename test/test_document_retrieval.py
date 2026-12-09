@@ -307,12 +307,44 @@ def test_build_additional_args_should_include_dezoomify_path_and_args():
         "dezoomify-args": ["--a"],
         "allow-insecure": False,
         "images-subfolder": None,
+        "download-delay-min": 1,
+        "download-delay-max": 10,
     }
 
 
 def test_build_additional_args_should_include_pages_when_set():
     """Test that pages are passed through when set."""
     assert build_additional_args(Settings(pages=["p1"]), "Lib")["--pages"] == ["p1"]
+
+
+@pytest.mark.parametrize("minimum, maximum", [(0, 0), (2, 5)])
+def test_build_parser_should_parse_integer_download_delays(minimum, maximum):
+    args = build_parser().parse_args(
+        [
+            "--download-delay-min",
+            str(minimum),
+            "--download-delay-max",
+            str(maximum),
+        ]
+    )
+
+    assert (args.download_delay_min, args.download_delay_max) == (minimum, maximum)
+
+
+@pytest.mark.parametrize("option", ["--download-delay-min", "--download-delay-max"])
+@pytest.mark.parametrize("value", ["1.0", "-1", "false"])
+def test_build_parser_should_reject_invalid_download_delays(option, value):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args([option, value])
+
+
+@pytest.mark.parametrize("library_name, expected", [("Library_VSUP", (2, 5)), ("Library_DSMO", (1, 10))])
+def test_build_additional_args_should_include_library_download_delays(library_name, expected):
+    settings = Settings(library_download_delay_min={"Library_VSUP": 2}, library_download_delay_max={"Library_VSUP": 5})
+
+    args = build_additional_args(settings, library_name)
+
+    assert (args["download-delay-min"], args["download-delay-max"]) == expected
 
 
 def test_build_additional_args_should_use_library_specific_dezoomify_args():
@@ -410,6 +442,8 @@ def test_main_should_pass_library_specific_dezoomify_args_to_processing(main_env
         "dezoomify-args": ["--l"],
         "allow-insecure": False,
         "images-subfolder": None,
+        "download-delay-min": 1,
+        "download-delay-max": 10,
     }
 
 

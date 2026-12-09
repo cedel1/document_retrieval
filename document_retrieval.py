@@ -17,13 +17,13 @@ from typing import Dict, Optional, Sequence
 from pathvalidate.argparse import validate_filepath_arg
 
 from src.helper_services.base_getter import CertificateValidationError
+from src.helpers.validators import validate_non_negative_int, validate_positive_int
 from src.library_models.base.base_library import BaseLibrary, PageDownloadResult
 from src.library_models.factories.library_factory import LibraryFactory
 from src.settings.settings import (
     ConfigError,
     Settings,
     find_config,
-    is_positive_int,
     load_config,
     resolve_settings,
     validate_images_subfolder_arg,
@@ -256,12 +256,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--processes",
         default=None,
-        type=is_positive_int,
+        type=validate_positive_int,
         help="Number of processes to use where parallel processing can occur. The default is to use the same number as "
         "processor cores.",
     )
-
     parser.add_argument("--pages", nargs="+", help="List of page UUIDs to download (overrides automatic discovery)")
+    for bound, default in (("min", 1), ("max", 10)):
+        parser.add_argument(
+            f"--download-delay-{bound}",
+            type=validate_non_negative_int,
+            help=f"{bound.capitalize()}imum integer seconds before each page attempt (default: {default}); "
+            "overrides global and per-library config",
+        )
     # this will be most likely created by this script, so validate it
     parser.add_argument(
         "--output", type=validate_filepath_arg, help="Base output directory for downloaded images (default: output)"
@@ -296,14 +302,16 @@ def build_additional_args(settings: Settings, library_name: str) -> dict:
         library_name: ``library_name`` of the library being processed; selects library-specific dezoomify args.
 
     Returns:
-        A dictionary with the ``dezoomify-path``, ``dezoomify-args`` and ``allow-insecure`` and ``images-subfolder``
-        entries (always present) and, when page UUIDs were set, a ``--pages`` entry.
+        A dictionary with dezoomify, certificate, image-subfolder and download-delay
+        settings, and, when page UUIDs were set, a ``--pages`` entry.
     """
     additional_args: dict = {
         "dezoomify-path": settings.dezoomify_path,
         "dezoomify-args": settings.dezoomify_args_for(library_name),
         "allow-insecure": settings.allow_insecure_for(library_name),
         "images-subfolder": settings.images_subfolder_for(library_name),
+        "download-delay-min": settings.download_delay_for(library_name)[0],
+        "download-delay-max": settings.download_delay_for(library_name)[1],
     }
     if settings.pages:
         additional_args["--pages"] = settings.pages

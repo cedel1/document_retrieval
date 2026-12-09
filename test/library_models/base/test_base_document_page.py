@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from src.library_models.base.base_document_page import BaseDocumentPage
 from test.library_models.base.fixtures import dummy_page_class, sample_page
 
@@ -22,11 +24,22 @@ def test_output_base_should_truncate_filename_to_64_chars(dummy_page_class):
     assert len(page.output_base.name) == 64
 
 
-def test_output_base_should_use_full_uuid_when_under_limit(dummy_page_class):
-    uuid = "550e8400-e29b-41d4-a716-446655440000"
+@pytest.mark.parametrize(
+    "uuid, filename",
+    [
+        ("550e8400-e29b-41d4-a716-446655440000", "page_001_550e8400-e29b-41d4-a716-446655440000"),
+        ("uuid:550e8400-e29b-41d4-a716-446655440000", "page_001_uuid_550e8400-e29b-41d4-a716-446655440000"),
+    ],
+)
+@pytest.mark.parametrize("images_subfolder", [None, "images"])
+def test_output_base_should_use_full_uuid_when_under_limit(dummy_page_class, uuid, filename, images_subfolder):
     page = dummy_page_class(uuid, "https://example.com/page", "https://example.com/detail", 1, "tmp")
+    page.images_subfolder = images_subfolder
 
-    assert page.output_base == Path("tmp/page_001_550e8400-e29b-41d4-a716-446655440000")
+    expected_dir = Path("tmp") / images_subfolder if images_subfolder else Path("tmp")
+    assert page.output_base == expected_dir / filename
+    assert page.output_base.parent == expected_dir
+    assert page.identifier == uuid
 
 
 def test_output_base_should_keep_path_under_255_with_180_char_dir(dummy_page_class):

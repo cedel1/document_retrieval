@@ -2,6 +2,7 @@
 
 from src.library_models.base.base_library import BaseLibrary
 from src.library_models.dsmo.dsmo_library import DSMOLibrary
+from src.library_models.vsup.vsup_library import VSUPLibrary
 
 
 # pylint: disable-next=too-few-public-methods
@@ -10,6 +11,7 @@ class LibraryFactory:
 
     library_classes = [
         DSMOLibrary,
+        VSUPLibrary,
     ]
 
     @staticmethod

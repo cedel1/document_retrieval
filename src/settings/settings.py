@@ -18,14 +18,22 @@ from __future__ import annotations
 import argparse
 import logging
 import tomllib
-from functools import partial
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from pathvalidate import ValidationError, validate_filename
 from pathvalidate.argparse import validate_filepath_arg
 
+from src.helpers.validators import (
+    is_integer,
+    is_non_empty_string,
+    is_non_negative_int,
+    is_single_folder_name,
+    is_string_list,
+    validate_positive_int,
+)
 from src.library_models.base.base_document import PROPERTIES_FILE_NAME
 
 logger = logging.getLogger(__name__)
@@ -33,43 +41,30 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONFIG_NAME = "document_retrieval.toml"
 DEFAULT_OUTPUT = "output"
 DEFAULT_DEZOOMIFY_PATH = "dezoomify-rs"
+DEFAULT_DOWNLOAD_DELAY_MIN = 1
+DEFAULT_DOWNLOAD_DELAY_MAX = 10
 
 LIBRARY_TABLE_KEY = "library"
 ACCEPT_INVALID_CERTS_ARG = "--accept-invalid-certs"
-LIBRARY_KEYS = frozenset({"dezoomify_args", "allow_insecure", "images_subfolder"})
+LIBRARY_KEYS = frozenset(
+    {"dezoomify_args", "allow_insecure", "images_subfolder", "download_delay_min", "download_delay_max"}
+)
 
 
 class ConfigError(ValueError):
     """Raised when the configuration file is missing, unreadable or invalid."""
 
 
-def is_positive_int(value: Any):
-    """Validate that a value is a positive integer (usable as an argparse ``type``).
-
-    Args:
-        value: Value to validate; ``None`` is passed through unchanged.
-
-    Returns:
-        The value converted to ``int``, or ``None`` when ``None`` was given.
-
-    Raises:
-        argparse.ArgumentTypeError: If the value is not a positive integer.
-    """
-    if value is None:
-        return None
-    try:
-        int_value = int(value)
-        if 0 < int_value == float(value):
-            return int_value
-    except (ValueError, TypeError):
-        pass
-
-    raise argparse.ArgumentTypeError("Value must be a positive integer")
+def _validate_non_negative_int(key: str, value: Any) -> int:
+    """Validate a non-negative integer config value without conversion."""
+    if not is_non_negative_int(value):
+        raise ConfigError(f"'{key}' must be a non-negative integer")
+    return value
 
 
-def _validate_str(key: str, value: Any) -> str:
+def _validate_non_empty_string(key: str, value: Any) -> str:
     """Validate a non-empty string value."""
-    if not isinstance(value, str) or not value.strip():
+    if not is_non_empty_string(value):
         raise ConfigError(f"'{key}' must be a non-empty string")
     return value
 
@@ -89,13 +84,7 @@ def validate_images_subfolder_arg(value: Any) -> str:
             ``CON``, trailing dots or spaces, or characters like ``:`` and ``?``), or if it equals the name of the
             properties file (compared case-insensitively).
     """
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or value in (".", "..")
-        or any(separator in value for separator in ("/", "\\"))
-        or Path(value).name != value
-    ):
+    if not is_single_folder_name(value):
         raise argparse.ArgumentTypeError("Value must be a single folder name without path separators")
     if value.casefold() == PROPERTIES_FILE_NAME.casefold():
         raise argparse.ArgumentTypeError(f"Value '{value}' is reserved for the properties file")
@@ -118,8 +107,7 @@ def _validate_images_subfolder(key: str, value: Any) -> str:
 
 def _validate_path(key: str, value: Any, base_dir: Path) -> str:
     """Validate a path string and resolve a relative path against ``base_dir``."""
-    _validate_str(key, value)
-    path = Path(value).expanduser()
+    path = Path(_validate_non_empty_string(key, value)).expanduser()
     return str(path if path.is_absolute() else base_dir / path)
 
 
@@ -130,7 +118,7 @@ def _validate_path_or_bare_name(key: str, value: Any, base_dir: Path) -> str:
     (for example on ``PATH``). ``~`` is expanded and a relative path with a directory part
     (e.g. ``./bin/dezoomify-rs``) becomes relative to the config file's directory. Existence is not checked.
     """
-    _validate_str(key, value)
+    value = _validate_non_empty_string(key, value)
     if not value.startswith("~") and Path(value).name == value:
         return value
     return _validate_path(key, value, base_dir)
@@ -146,12 +134,12 @@ def _validate_output(key: str, value: Any, base_dir: Path) -> str:
     return path
 
 
-def _validate_processes(key: str, value: Any) -> int:
-    """Validate the number of processes using the same rules as the ``--processes`` option."""
-    if isinstance(value, bool) or not isinstance(value, int):
+def _validate_positive_int(key: str, value: Any) -> int:
+    """Validate a positive integer config value using the numeric argument validator."""
+    if not is_integer(value):
         raise ConfigError(f"'{key}' must be a positive integer")
     try:
-        return is_positive_int(value)
+        return validate_positive_int(value)
     except argparse.ArgumentTypeError as e:
         raise ConfigError(f"'{key}' must be a positive integer") from e
 
@@ -165,13 +153,13 @@ def _validate_bool(key: str, value: Any) -> bool:
 
 def _validate_str_list(key: str, value: Any) -> list[str]:
     """Validate a list of strings."""
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+    if not is_string_list(value):
         raise ConfigError(f"'{key}' must be a list of strings")
     return list(value)
 
 
-def _validate_pages(key: str, value: Any) -> list[str]:
-    """Validate a non-empty list of page identifiers (the ``--pages`` option requires at least one)."""
+def _validate_non_empty_string_list(key: str, value: Any) -> list[str]:
+    """Validate a list of strings containing at least one item."""
     pages = _validate_str_list(key, value)
     if not pages:
         raise ConfigError(f"'{key}' must contain at least one item")
@@ -183,13 +171,15 @@ def _top_level_validators(base_dir: Path) -> dict[str, Callable[[str, Any], Any]
     return {
         "documents_file": partial(_validate_path, base_dir=base_dir),
         "output": partial(_validate_output, base_dir=base_dir),
-        "processes": _validate_processes,
+        "processes": _validate_positive_int,
         "verbose": _validate_bool,
-        "pages": _validate_pages,
+        "pages": _validate_non_empty_string_list,
         "dezoomify_path": partial(_validate_path_or_bare_name, base_dir=base_dir),
         "dezoomify_args": _validate_str_list,
         "allow_insecure": _validate_bool,
         "images_subfolder": _validate_images_subfolder,
+        "download_delay_min": _validate_non_negative_int,
+        "download_delay_max": _validate_non_negative_int,
     }
 
 
@@ -197,6 +187,8 @@ _LIBRARY_VALIDATORS: dict[str, Callable[[str, Any], Any]] = {
     "dezoomify_args": _validate_str_list,
     "allow_insecure": _validate_bool,
     "images_subfolder": _validate_images_subfolder,
+    "download_delay_min": _validate_non_negative_int,
+    "download_delay_max": _validate_non_negative_int,
 }
 
 
@@ -300,6 +292,10 @@ class Settings:  # pylint: disable=too-many-instance-attributes
         images_subfolder: Name of the subfolder of each document folder receiving the page images (``None`` means
             the images are stored directly in the document folder).
         library_images_subfolder: Per-library ``images_subfolder`` values keyed by ``library_name``.
+        download_delay_min: Minimum integer seconds before a page attempt.
+        download_delay_max: Maximum integer seconds before a page attempt.
+        library_download_delay_min: Per-library minimum delay overrides.
+        library_download_delay_max: Per-library maximum delay overrides.
     """
 
     documents_file: Optional[str] = None
@@ -314,6 +310,29 @@ class Settings:  # pylint: disable=too-many-instance-attributes
     library_allow_insecure: dict[str, bool] = field(default_factory=dict)
     images_subfolder: Optional[str] = None
     library_images_subfolder: dict[str, str] = field(default_factory=dict)
+    download_delay_min: int = DEFAULT_DOWNLOAD_DELAY_MIN
+    download_delay_max: int = DEFAULT_DOWNLOAD_DELAY_MAX
+    library_download_delay_min: dict[str, int] = field(default_factory=dict)
+    library_download_delay_max: dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in ("download_delay_min", "download_delay_max"):
+            _validate_non_negative_int(name, getattr(self, name))
+            for library, value in getattr(self, f"library_{name}").items():
+                _validate_non_negative_int(f"{library}.{name}", value)
+        if self.download_delay_min > self.download_delay_max:
+            raise ConfigError("download_delay_min must not exceed download_delay_max")
+        for library in self.library_download_delay_min.keys() | self.library_download_delay_max.keys():
+            minimum, maximum = self.download_delay_for(library)
+            if minimum > maximum:
+                raise ConfigError(f"download_delay_min must not exceed download_delay_max for {library}")
+
+    def download_delay_for(self, library_name: str) -> tuple[int, int]:
+        """Return the resolved minimum and maximum seconds for a library."""
+        return (
+            self.library_download_delay_min.get(library_name, self.download_delay_min),
+            self.library_download_delay_max.get(library_name, self.download_delay_max),
+        )
 
     def dezoomify_args_for(self, library_name: str) -> list[str]:
         """Return the dezoomify-rs arguments for a library.
@@ -392,9 +411,20 @@ def resolve_settings(args: argparse.Namespace, config: Optional[dict[str, Any]] 
         library_allow_insecure=library_insecure,
         images_subfolder=pick("images_subfolder"),
         library_images_subfolder=library_subfolder,
+        download_delay_min=pick("download_delay_min", DEFAULT_DOWNLOAD_DELAY_MIN),
+        download_delay_max=pick("download_delay_max", DEFAULT_DOWNLOAD_DELAY_MAX),
+        library_download_delay_min=_library_delay_overrides(args, config, "download_delay_min"),
+        library_download_delay_max=_library_delay_overrides(args, config, "download_delay_max"),
     )
     _warn_about_settings(settings, config)
     return settings
+
+
+def _library_delay_overrides(args: argparse.Namespace, config: dict[str, Any], key: str) -> dict[str, int]:
+    """A CLI delay bound overrides that bound in every library table."""
+    if getattr(args, key, None) is not None:
+        return {}
+    return {name: table[key] for name, table in config.get(LIBRARY_TABLE_KEY, {}).items() if key in table}
 
 
 def _library_dezoomify_args(config: dict[str, Any]) -> dict[str, list[str]]:

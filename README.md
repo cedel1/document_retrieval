@@ -1,15 +1,17 @@
 # document_retrieval
 
-Python tooling for retrieving high-resolution scans from Kramerius-based digital libraries, with the current
-implementation focused on the DSMO / Digitalni studovna archive. The project reads document URLs from a text file,
-resolves the right library backend, discovers page UUIDs, and downloads each page through `dezoomify-rs`.
+Python tooling for retrieving high-resolution scans from Kramerius-based digital libraries, including DSMO /
+Digitalni studovna (Kramerius 5) and VSUP / UMPRUM (Kramerius 7). The project reads document URLs from a text file,
+resolves the right library backend, discovers page UUIDs, and downloads full images directly or through `dezoomify-rs`.
 
 ## Features
 
 - Batch processing of multiple documents from a single input file
 - Multiprocessing support for parallel document preprocessing
 - Library-based URL dispatch via `LibraryFactory`
-- Automatic page discovery for Kramerius 5 repositories
+- Automatic page discovery for Kramerius 5 and REST-only Kramerius 7 repositories
+- Direct full-resolution image downloads for Kramerius 7, with dezoomify-rs for tiled images
+- Configurable integer-second delays before page download attempts
 - Per-library output layout under a shared base output directory
 - Custom dezoomify-rs binary path and extra dezoomify arguments
 - Optional TOML config file holding the command-line values, with library-dependent settings
@@ -37,6 +39,7 @@ Or download the executable from the project releases page:
 https://github.com/lovasoa/dezoomify-rs/releases
 
 If the binary is not in `PATH`, pass it explicitly with `--dezoomify-path`.
+It is not needed for VSUP pages served as full images; their downloads ignore dezoomify-specific options.
 
 ## Usage
 
@@ -81,6 +84,9 @@ uv run python document_retrieval.py --documents_file documents.txt
 - `--dezoomify-path`: Path to the `dezoomify-rs` executable (default: `dezoomify-rs`)
 - `--dezoomify-args`: Additional arguments to pass through to `dezoomify-rs`; pass them as separate CLI values
 - `--pages`: Optional list of page UUIDs to download (overrides automatic page discovery)
+- `--download-delay-min` / `--download-delay-max`: Minimum and maximum integer seconds before each page attempt
+  (defaults: 1 and 10). A random integer is chosen within the inclusive range. Both must be nonnegative and the
+  resolved minimum must not exceed the maximum. Set both to `0` to disable delays. Also settable per library.
 
 ## Configuration file
 
@@ -97,10 +103,16 @@ processes = 4
 verbose = false
 dezoomify_path = "dezoomify-rs"
 dezoomify_args = ["--largest"]
+download_delay_min = 1
+download_delay_max = 10
 
 # Library-dependent settings; the table name is the exact library_name of the library
 [library.Library_DSMO]
 dezoomify_args = ["--max-width", "4000"]
+
+[library.Library_VSUP]
+download_delay_min = 3
+download_delay_max = 5
 ```
 
 **Precedence** (highest first): command line > `[library.<library_name>]` table > top-level config keys > built-in
@@ -110,8 +122,11 @@ there are no per-library command-line options. Boolean options come in pairs (`-
 command line can switch a setting both on and off; when neither is given, the config value (or the default) applies.
 
 **Keys**: top-level `documents_file`, `output`, `processes`, `verbose`, `pages`, `dezoomify_path`,
-`dezoomify_args`, `allow_insecure`, `images_subfolder`; per-library tables accept `dezoomify_args`,
-`allow_insecure` and `images_subfolder`.
+`dezoomify_args`, `allow_insecure`, `images_subfolder`, `download_delay_min`, `download_delay_max`; per-library tables
+accept `dezoomify_args`, `allow_insecure`, `images_subfolder`, `download_delay_min` and `download_delay_max`.
+Each CLI delay bound overrides that bound in all library tables; the other bound keeps its usual precedence.
+Delays apply once before each page attempt (before the image-type lookup for Kramerius 7), not between tile requests
+inside dezoomify-rs. These are per-page delays, not a global rate limit across concurrent processes.
 
 **Validation** is strict: unknown keys, unknown library tables, unknown keys inside a library table and invalid
 values or types (checked with the same rules as the command-line options) stop the program with an error.
@@ -203,12 +218,37 @@ uv run python document_retrieval.py \
 
 ## Supported sources
 
-The current implementation includes a library model for the DSMO archive and Kramerius 5 server discovery metadata. The
-architecture is designed so additional repositories can be added by registering another library model in
+| Library | Server | Accepted URL prefixes | Output/config name |
+|---|---|---|---|
+| DSMO | Kramerius 5 | `https://www.digitalniknihovna.cz/dsmo/`, `https://digitalnistudovna.army.cz/` | `Library_DSMO` |
+| VSUP (`vsup`) | Kramerius 7 | `https://www.digitalniknihovna.cz/vsup/`, `https://kramerius.umprum.cz/` | `Library_VSUP` |
+
+Both libraries download the entire document identified in the URL path, ignoring a `?page=` selection unless
+`--pages` or the TOML `pages` setting supplies explicit page UUIDs. Generated page URLs replace any existing selection.
+
+Kramerius 7 discovers directly attached pages through the search API, ordered by `rels_ext_index.sort`, fetching
+additional result batches when necessary. It reads the document's own primary MODS `titleInfo/title` and
+`titleInfo/subTitle`; part title/subtitle duplicate those values for compatibility with DSMO. Missing optional
+metadata stays empty. No browser fallback or recursive collection/periodical traversal is performed.
+
+Before each Kramerius 7 page download, `/items/{pid}/info/image` selects the method. Recognized full-image MIME types
+(JPEG, PNG, TIFF, JPEG 2000, WebP, GIF and BMP) download through `/items/{pid}/image`, retaining their original format.
+Direct downloads preserve the source URL's file extension (including letter case) when it matches the image's MIME type;
+missing or incompatible extensions use the format's default, such as `.jpg` for JPEG or `.tif` for TIFF.
+For `tiles`, dezoomify-rs receives `/items/{pid}/image/zoomify/ImageProperties.xml`. This tile route is verified against
+the upstream Kramerius implementation and unit-tested; a live tiled VSUP example has not yet been available.
+Unsupported or missing types produce a warning containing the type and URL and count as failed pages. Failed full-image
+downloads never fall back to dezoomify-rs, and partial downloads are removed. Restricted pages are attempted normally;
+ordinary failures count as failed pages and processing continues.
+
+Shared server behavior lives in `KrameriusBaseServerType`; v5 and v7 supply their own getter configurations.
+Shared preprocessing, document construction and page URL handling live under `src/library_models/kramerius/`.
+Additional repositories can be added by registering another library model in
 `src/library_models/factories/library_factory.py`.
 
 Library models own installation-specific REST API base URLs: DSMO defines its endpoint in
-`DSMOLibrary.BASE_LIBRARY_API_URL`, exposed through `base_api_url`. Kramerius server types own the shared query templates and
+`DSMOLibrary.BASE_LIBRARY_API_URL` and VSUP defines its v7 endpoint in `VSUPLibrary.BASE_LIBRARY_API_URL`, exposed through
+`base_api_url`. Kramerius server types own the version-specific query configuration and
 retrieval logic. When preprocessing, the library passes its endpoint into the server. Direct callers must also supply
 the required keyword-only argument:
 

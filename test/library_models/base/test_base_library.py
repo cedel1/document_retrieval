@@ -31,8 +31,17 @@ def dummy_page():
         def __init__(self):
             self.called = []
 
-        def download(self, dezoomify_path, dezoomify_args, allow_insecure=False):
+        def download(
+            self,
+            dezoomify_path,
+            dezoomify_args,
+            allow_insecure=False,
+            *,
+            download_delay_min=1,
+            download_delay_max=10,
+        ):
             self.called.append((dezoomify_path, dezoomify_args, allow_insecure))
+            self.delays = (download_delay_min, download_delay_max)
             return True
 
     return DummyPage
@@ -102,6 +111,24 @@ def test_process_document_should_pass_allow_insecure_to_pages(concrete_library_w
     )
 
     assert document.pages[0].called == [("/tool", [], True)]
+
+
+@pytest.mark.parametrize("minimum, maximum", [(0, 0), (2, 4)])
+def test_process_document_should_pass_download_delays_to_pages(concrete_library_with_dummy_document, minimum, maximum):
+    library, document = concrete_library_with_dummy_document
+
+    library.process_document(
+        document,
+        {
+            "dezoomify-path": "/tool",
+            "dezoomify-args": [],
+            "download-delay-min": minimum,
+            "download-delay-max": maximum,
+        },
+        "/tmp/out",
+    )
+
+    assert document.pages[0].delays == (minimum, maximum)
 
 
 def test_get_document_base_server_url_should_raise_for_non_matching_url(concrete_library):
