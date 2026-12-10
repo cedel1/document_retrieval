@@ -10,6 +10,7 @@ config file (see src/settings/settings.py); command-line options always take pre
 import argparse
 import logging
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from multiprocessing.pool import Pool, AsyncResult
 from pathlib import Path
 from typing import Dict, Optional, Sequence
@@ -257,8 +258,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--processes",
         default=None,
         type=validate_positive_int,
-        help="Number of processes to use where parallel processing can occur. The default is to use the same number as "
-        "processor cores.",
+        help="Number of processes for document preprocessing (not library download threads). "
+        "The default is to use the same number as processor cores.",
     )
     parser.add_argument("--pages", nargs="+", help="List of page UUIDs to download (overrides automatic discovery)")
     for bound, default in (("min", 1), ("max", 10)):
@@ -318,13 +319,34 @@ def build_additional_args(settings: Settings, library_name: str) -> dict:
     return additional_args
 
 
+def process_libraries(
+    libraries: Sequence[BaseLibrary], settings: Settings
+) -> list[tuple[str, PageDownloadResult | None]]:
+    """Download nonempty libraries concurrently, returning failures in library order."""
+    download_libraries = [library for library in libraries if library.documents]
+    if not download_libraries:
+        return []
+
+    failed_documents = []
+    with ThreadPoolExecutor(max_workers=len(download_libraries)) as executor:
+        results = []
+        for library in download_libraries:
+            additional_args = build_additional_args(settings, library.library_name)
+            logger.debug("Additional args to pass to %s: %s", library.library_name, additional_args)
+            results.append(executor.submit(process_library_documents, library, additional_args, settings.output))
+        for result in results:
+            failed_documents.extend(result.result())
+    return failed_documents
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Main entry point: parse CLI args, merge the optional config file and process multiple documents.
 
     This script expects a path to a text file containing document URLs (one per
     line). It constructs library objects for each URL, optionally filters pages
     and dezoomify settings through command-line options or the config file, and
-    processes each library's documents. Settings are resolved with the precedence
+    processes libraries concurrently, with documents and pages sequential within
+    each library. Settings are resolved with the precedence
     command line > ``[library.<library_name>]`` config table > top-level config > defaults.
 
     Args:
@@ -371,10 +393,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     failed_documents: list[tuple[str, PageDownloadResult | None]] = [(url, None) for url in failed_urls]
-    for library in libraries.values():
-        additional_args = build_additional_args(settings, library.library_name)
-        logger.debug("Additional args to pass to %s: %s", library.library_name, additional_args)
-        failed_documents.extend(process_library_documents(library, additional_args, settings.output))
+    failed_documents.extend(process_libraries(list(libraries.values()), settings))
 
     if failed_documents:
         logger.warning("Some documents failed to process:")
