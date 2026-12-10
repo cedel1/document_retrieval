@@ -25,7 +25,16 @@ from document_retrieval import (
 from src.helper_services.base_getter import CertificateValidationError
 from src.library_models.base.base_library import PageDownloadResult
 from src.settings.settings import ConfigError, Settings
-from .fixtures import mock_library, mock_document, temp_documents_file, main_env, run_cli
+from .fixtures import (
+    mock_library,
+    mock_document,
+    temp_documents_file,
+    main_env,
+    run_cli,
+    library_download_env,
+    concurrent_library_download_env,
+    out_of_order_library_download_env,
+)
 
 
 class CertificateFailingLibrary:
@@ -610,6 +619,91 @@ def test_main_should_report_page_failure_counts(main_env, caplog):
 
     assert result == 1
     assert "https://example.com/doc: 8 succeeded, 1 failed, 1 not attempted" in caplog.text
+
+
+@pytest.mark.parametrize("library_count", [1, 3])
+def test_main_should_download_libraries_concurrently_with_sequential_documents_and_pages(
+    concurrent_library_download_env,
+):
+    env = concurrent_library_download_env
+
+    assert main(env.argv) == 0
+
+    for library_index, library in enumerate(env.libraries):
+        assert env.completed_pages[library_index] == [(0, 0), (0, 1), (1, 0), (1, 1)]
+        for document in library.documents:
+            for page in document.pages:
+                page.download.assert_called_once()
+                args = page.download.call_args.kwargs
+                assert (args["dezoomify_args"], args["download_delay_min"], args["download_delay_max"]) == (
+                    (["--dsmo"], 2, 3),
+                    (["--vsup"], 4, 5),
+                    ([], 1, 10),
+                )[library_index]
+
+
+@pytest.mark.parametrize(
+    "failure_kind, expected_summary",
+    [
+        ("document-exception", None),
+        ("page-exception", "0 succeeded, 1 failed, 1 not attempted"),
+        ("page-failure", "1 succeeded, 1 failed, 0 not attempted"),
+    ],
+)
+def test_main_should_continue_other_documents_and_libraries_when_download_fails(
+    library_download_env, failure_kind, expected_summary, caplog
+):
+    env = library_download_env(2)
+    failed_document = env.libraries[0].documents[0]
+    if failure_kind == "document-exception":
+        failed_document.create_properties_file.side_effect = OSError("Cannot create properties")
+    elif failure_kind == "page-exception":
+        failed_document.pages[0].download.side_effect = RuntimeError("Cannot download page")
+    else:
+        failed_document.pages[0].download.return_value = False
+
+    assert main(env.argv) == 1
+
+    summary = caplog.text.split("Some documents failed to process:")[1]
+    assert failed_document.source_url in summary
+    if expected_summary is not None:
+        assert expected_summary in summary
+    for library in env.libraries:
+        assert library.process_document.call_count == 2
+        for page in library.documents[1].pages:
+            page.download.assert_called_once()
+    assert "All documents processed successfully" not in caplog.text
+
+
+def test_main_should_report_failures_in_library_order_when_libraries_finish_out_of_order(
+    out_of_order_library_download_env, caplog
+):
+    env = out_of_order_library_download_env
+
+    assert main(env.argv) == 1
+
+    summary = caplog.text.split("Some documents failed to process:")[1]
+    assert summary.index(env.libraries[0].documents[0].source_url) < summary.index(
+        env.libraries[1].documents[0].source_url
+    )
+
+
+@pytest.mark.parametrize(
+    "library_count, has_failure",
+    [(0, False), (0, True), (2, True)],
+)
+def test_main_should_skip_download_workers_when_no_library_has_documents(
+    library_download_env, library_count, has_failure, caplog
+):
+    failed_urls = ["https://example.com/failed"] if has_failure else []
+    env = library_download_env(library_count, document_count=0, failed_urls=failed_urls)
+
+    with patch("document_retrieval.ThreadPoolExecutor") as executor:
+        assert main(env.argv) == int(has_failure)
+
+    executor.assert_not_called()
+    if has_failure:
+        assert failed_urls[0] in caplog.text
 
 
 def test_cli_should_exit_zero_for_empty_input(run_cli):

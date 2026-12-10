@@ -8,6 +8,7 @@ resolves the right library backend, discovers page UUIDs, and downloads full ima
 
 - Batch processing of multiple documents from a single input file
 - Multiprocessing support for parallel document preprocessing
+- Concurrent downloads across logical libraries, with sequential documents and pages within each library
 - Library-based URL dispatch via `LibraryFactory`
 - Automatic page discovery for Kramerius 5 and REST-only Kramerius 7 repositories
 - Direct full-resolution image downloads for Kramerius 7, with dezoomify-rs for tiled images
@@ -70,7 +71,8 @@ uv run python document_retrieval.py --documents_file documents.txt
   per line
 - `--verbose` / `--no-verbose`: Enable or disable debug logging; `--no-verbose` overrides `verbose = true` from the
   config file
-- `--processes`: Number of processes for parallel processing (default: number of processor cores)
+- `--processes`: Number of processes for document preprocessing (default: number of processor cores); does not
+  control library download threads
 - `--output`: Base output directory for downloaded files (default: `output`)
 - `--allow-insecure` / `--no-allow-insecure`: Disable or (re-)enable website certificate validation (default:
   certificates are validated). An explicit value overrides the config file, including library tables. When validation
@@ -126,7 +128,7 @@ command line can switch a setting both on and off; when neither is given, the co
 accept `dezoomify_args`, `allow_insecure`, `images_subfolder`, `download_delay_min` and `download_delay_max`.
 Each CLI delay bound overrides that bound in all library tables; the other bound keeps its usual precedence.
 Delays apply once before each page attempt (before the image-type lookup for Kramerius 7), not between tile requests
-inside dezoomify-rs. These are per-page delays, not a global rate limit across concurrent processes.
+inside dezoomify-rs. These are per-page delays, not a global rate limit across concurrent libraries.
 
 **Validation** is strict: unknown keys, unknown library tables, unknown keys inside a library table and invalid
 values or types (checked with the same rules as the command-line options) stop the program with an error.
@@ -307,8 +309,11 @@ This convention applies to all new tests and ensures consistency across the test
 
 ## Performance considerations
 
-- **Multiprocessing**: Currently, document preprocessing uses multiprocessing with fixed a pool size of 2 processes for
-  parallel processing
+- **Multiprocessing**: Document preprocessing uses a process pool sized by `--processes` (default: processor core count).
+- **Download concurrency**: After preprocessing, each nonempty logical library runs in its own thread. Documents and
+  pages within a library remain sequential; delays in one library do not block another. All libraries can download
+  concurrently, with no global download limit. This can run multiple dezoomify-rs processes at once. Live progress
+  messages may interleave, while the final failure summary retains the original library/document order.
 - **Memory usage**: Each document is pre-processed independently to minimize wait time for Selenium and page download
 
 ## Known issues
