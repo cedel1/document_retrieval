@@ -7,6 +7,7 @@ from abc import ABC, abstractmethod, ABCMeta
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
+from src.helpers.download_control import DownloadCancelled, check_cancelled, random_delay
 from src.helpers.singleton import Singleton, SingletonMeta
 from src.library_models.base.base_document import BaseDocument
 from src.servers.base_server import BaseServerType
@@ -133,7 +134,7 @@ class BaseLibrary(ABC, Singleton, metaclass=BaseMetaClass):
         Returns:
             PageDownloadResult: Counts of successful, failed, and unattempted page downloads.
         """
-        # Placeholder for actual processing logic
+        check_cancelled()
         print(
             f"Processing document {document} from library {self.library_name} with "
             f"args {additional_args} into {output_dir}"
@@ -149,17 +150,21 @@ class BaseLibrary(ABC, Singleton, metaclass=BaseMetaClass):
         failed = 0
         for index, page in enumerate(document.pages):
             print(f"Processing page {page} of document {document}")
+            random_delay(
+                additional_args.get("download-delay-min", 1),
+                additional_args.get("download-delay-max", 10),
+            )
             try:
                 if page.download(
                     dezoomify_path=additional_args["dezoomify-path"],
                     dezoomify_args=additional_args["dezoomify-args"],
                     allow_insecure=allow_insecure,
-                    download_delay_min=additional_args.get("download-delay-min", 1),
-                    download_delay_max=additional_args.get("download-delay-max", 10),
                 ):
                     succeeded += 1
                 else:
                     failed += 1
+            except DownloadCancelled:
+                raise
             # pylint: disable-next=broad-exception-caught
             except Exception:
                 logger.exception(

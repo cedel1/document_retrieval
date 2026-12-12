@@ -67,18 +67,13 @@ class BaseDocumentPage(ABC):
         dezoomify_path: str = "dezoomify-rs",
         dezoomify_args: Optional[List[str]] = None,
         allow_insecure: bool = False,
-        *,
-        download_delay_min: int = 1,
-        download_delay_max: int = 10,
     ) -> bool:
-        """Download the current page using its supported image method.
+        """Download immediately; callers outside document orchestration own pacing.
 
         Args:
             dezoomify_path: Path or command name of the dezoomify executable.
             dezoomify_args: Optional additional command-line arguments.
             allow_insecure: Whether certificate validation is disabled for the download.
-            download_delay_min: Minimum integer seconds before attempting the page.
-            download_delay_max: Maximum integer seconds before attempting the page.
 
         Returns:
             bool: True when the page download succeeds, otherwise False.

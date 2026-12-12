@@ -10,7 +10,9 @@ config file (see src/settings/settings.py); command-line options always take pre
 import argparse
 import logging
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
+from functools import partial
 from multiprocessing.pool import Pool, AsyncResult
 from pathlib import Path
 from typing import Dict, Optional, Sequence
@@ -18,6 +20,7 @@ from typing import Dict, Optional, Sequence
 from pathvalidate.argparse import validate_filepath_arg
 
 from src.helper_services.base_getter import CertificateValidationError
+from src.helpers.download_control import DownloadCancelled, check_cancelled, download_session
 from src.helpers.validators import validate_non_negative_int, validate_positive_int
 from src.library_models.base.base_library import BaseLibrary, PageDownloadResult
 from src.library_models.factories.library_factory import LibraryFactory
@@ -204,10 +207,13 @@ def process_library_documents(
     """
     failed_documents = []
     for library_document in library.documents:
+        check_cancelled()
         try:
             result = library.process_document(library_document, additional_args, output_dir)
             if result.failed or result.unattempted:
                 failed_documents.append((library_document.source_url, result))
+        except DownloadCancelled:
+            raise
         # pylint: disable-next=broad-exception-caught
         except Exception as e:
             logger.exception("Failed to process document %s: %s", library_document.source_url, e)
@@ -328,14 +334,28 @@ def process_libraries(
         return []
 
     failed_documents = []
-    with ThreadPoolExecutor(max_workers=len(download_libraries)) as executor:
+    with download_session() as session, ThreadPoolExecutor(max_workers=len(download_libraries)) as executor:
         results = []
-        for library in download_libraries:
-            additional_args = build_additional_args(settings, library.library_name)
-            logger.debug("Additional args to pass to %s: %s", library.library_name, additional_args)
-            results.append(executor.submit(process_library_documents, library, additional_args, settings.output))
-        for result in results:
-            failed_documents.extend(result.result())
+        try:
+            for library in download_libraries:
+                session.poll()
+                if session.cancelled:
+                    break
+                additional_args = build_additional_args(settings, library.library_name)
+                logger.debug("Additional args to pass to %s: %s", library.library_name, additional_args)
+                task = partial(process_library_documents, library, additional_args, settings.output)
+                results.append(executor.submit(copy_context().run, task))
+            pending = set(results)
+            while pending:
+                session.poll()
+                _, pending = wait(pending, timeout=0.1)
+            session.poll()
+            session.check_cancelled()
+            for result in results:
+                failed_documents.extend(result.result())
+        except BaseException:
+            session.cancel()
+            raise
     return failed_documents
 
 
@@ -353,7 +373,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         argv: Command-line arguments (without the program name); ``None`` reads ``sys.argv``.
 
     Returns:
-        int: Zero for success or an empty input; one if any document failed.
+        int: Zero for success or empty input; one for failures; 130 for Ctrl+C
+            or 143 for catchable SIGTERM during downloads.
 
     Raises:
         ConfigError: If the config file is missing (when given explicitly) or invalid.
@@ -393,7 +414,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     failed_documents: list[tuple[str, PageDownloadResult | None]] = [(url, None) for url in failed_urls]
-    failed_documents.extend(process_libraries(list(libraries.values()), settings))
+    try:
+        failed_documents.extend(process_libraries(list(libraries.values()), settings))
+    except DownloadCancelled as cancelled:
+        return cancelled.exit_code
 
     if failed_documents:
         logger.warning("Some documents failed to process:")

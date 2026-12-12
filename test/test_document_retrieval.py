@@ -2,9 +2,11 @@
 
 import logging
 import os
+import signal
 import sys
 from multiprocessing.pool import AsyncResult
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import ANY, Mock, patch, MagicMock
 
 import pytest
@@ -23,6 +25,7 @@ from document_retrieval import (
     main,
 )
 from src.helper_services.base_getter import CertificateValidationError
+from src.helpers.download_control import DownloadCancelled, DownloadSession
 from src.library_models.base.base_library import PageDownloadResult
 from src.settings.settings import ConfigError, Settings
 from .fixtures import (
@@ -34,6 +37,7 @@ from .fixtures import (
     library_download_env,
     concurrent_library_download_env,
     out_of_order_library_download_env,
+    signal_cli,
 )
 
 
@@ -634,12 +638,110 @@ def test_main_should_download_libraries_concurrently_with_sequential_documents_a
         for document in library.documents:
             for page in document.pages:
                 page.download.assert_called_once()
-                args = page.download.call_args.kwargs
-                assert (args["dezoomify_args"], args["download_delay_min"], args["download_delay_max"]) == (
-                    (["--dsmo"], 2, 3),
-                    (["--vsup"], 4, 5),
-                    ([], 1, 10),
-                )[library_index]
+
+
+def test_main_should_apply_library_specific_page_delays(library_download_env):
+    env = library_download_env(3)
+
+    assert main(env.argv) == 0
+
+    assert sorted(call.args for call in env.delay.call_args_list) == sorted([(2, 3), (4, 5), (1, 10)] * 4)
+
+
+@pytest.mark.parametrize("library_index, expected", [(0, ["--dsmo"]), (1, ["--vsup"]), (2, [])])
+def test_main_should_pass_library_specific_dezoomify_args(library_download_env, library_index, expected):
+    env = library_download_env(3)
+
+    main(env.argv)
+
+    for document in env.libraries[library_index].documents:
+        for page in document.pages:
+            assert page.download.call_args.kwargs["dezoomify_args"] == expected
+
+
+def test_process_library_documents_should_propagate_cancellation(mock_library, mock_document, caplog):
+    mock_library.documents = [mock_document, Mock(source_url="https://example.com/later")]
+    mock_library.process_document.side_effect = DownloadCancelled
+
+    with pytest.raises(DownloadCancelled):
+        process_library_documents(mock_library, {}, "output")
+
+    mock_library.process_document.assert_called_once()
+    assert "Failed to process document" not in caplog.text
+
+
+def test_main_should_stop_remaining_documents_after_active_pages_finish(library_download_env):
+    env = library_download_env(2)
+    session = DownloadSession()
+    active_pages = Barrier(2)
+
+    def finish_active_page(**kwargs):
+        active_pages.wait(timeout=5)
+        session.cancel()
+        return True
+
+    for library in env.libraries:
+        library.documents[0].pages[-1].download.side_effect = finish_active_page
+
+    with patch("src.helpers.download_control.DownloadSession", return_value=session):
+        assert main(env.argv) == 130
+
+    for library in env.libraries:
+        library.documents[1].create_properties_file.assert_not_called()
+        for page in library.documents[1].pages:
+            page.download.assert_not_called()
+
+
+@pytest.mark.parametrize("selected_pages", [None, ["p1", "p2"]], ids=["discovered", "explicit"])
+@pytest.mark.parametrize("signum, expected_status", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_main_should_cancel_pending_page_delays(signal_cli, selected_pages, signum, expected_status):
+    cli = signal_cli("delay", selected_pages)
+
+    cli.interrupt(signum)
+    result = cli.finish()
+
+    assert result.returncode == expected_status, result.stderr
+    assert not list((cli.root / "out").glob("*.jpg"))
+
+
+@pytest.mark.parametrize("stage", ["stream", "tool"])
+def test_main_should_finish_active_page_before_stopping(signal_cli, stage):
+    cli = signal_cli(stage)
+
+    cli.interrupt()
+    cli.wait_for_stop()
+    assert cli.process.poll() is None
+    result = cli.finish()
+
+    assert result.returncode == 130, result.stderr
+    images = list((cli.root / "out").glob("*.jpg"))
+    assert len(images) == 1
+    assert images[0].read_bytes() == (b"first chunksecond chunk" if stage == "stream" else b"tool scan")
+    assert not list((cli.root / "out").glob("*.part"))
+
+
+def test_main_should_keep_repeated_interrupts_graceful(signal_cli):
+    cli = signal_cli("tool")
+
+    cli.interrupt()
+    cli.wait_for_stop()
+    cli.interrupt()
+    cli.interrupt()
+    result = cli.finish()
+
+    assert result.returncode == 130, result.stderr
+    assert result.stderr.count("Stopping downloads;") == 1
+    assert len(list((cli.root / "out").glob("*.jpg"))) == 1
+
+
+def test_main_should_not_report_interruption_as_download_failure(main_env, caplog):
+    config = main_env.write_config('documents_file = "docs.txt"\n')
+    main_env.process.side_effect = DownloadCancelled
+
+    assert main(["--config", str(config)]) == 130
+
+    assert "Failed to process document" not in caplog.text
+    assert "All documents processed successfully" not in caplog.text
 
 
 @pytest.mark.parametrize(

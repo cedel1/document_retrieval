@@ -1,7 +1,12 @@
 """Shared pytest fixtures for document_retrieval tests."""
 
+import json
+import logging
+import os
+import signal
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -10,9 +15,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+import requests
 
 from document_retrieval import process_library_documents
 from src.library_models.base.base_library import BaseLibrary
+from src.library_models.dsmo.dsmo_document_page import DSMODocumentPage
+from src.library_models.vsup.vsup_document_page import VSUPDocumentPage
 
 
 @pytest.fixture
@@ -140,9 +148,11 @@ def library_download_env(main_env):
         return SimpleNamespace(
             libraries=libraries,
             argv=["--config", str(config)],
+            delay=delay,
         )
 
-    return configure
+    with patch("src.library_models.base.base_library.random_delay") as delay:
+        yield configure
 
 
 @pytest.fixture
@@ -179,9 +189,9 @@ def out_of_order_library_download_env(library_download_env):
         assert last_library_finished.wait(timeout=5)
         return True
 
-    def submit(executor, function, library, *args):
-        future = original_submit(executor, function, library, *args)
-        if library is env.libraries[-1]:
+    def submit(executor, function, task):
+        future = original_submit(executor, function, task)
+        if task.args[0] is env.libraries[-1]:
             future.add_done_callback(lambda completed: last_library_finished.set())
         return future
 
@@ -189,3 +199,167 @@ def out_of_order_library_download_env(library_download_env):
 
     with patch("document_retrieval.ThreadPoolExecutor.submit", autospec=True, side_effect=submit):
         yield env
+
+
+def _wait_for_download_release(root):
+    """Keep test-owned transfers active until the parent explicitly releases them."""
+    deadline = time.monotonic() + 15
+    while not (root / "release").exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Test download was not released")
+        time.sleep(0.01)
+
+
+def run_download_signal_cli():
+    """Run real CLI orchestration in a subprocess with only preprocessing/I/O replaced."""
+    from document_retrieval import main
+
+    root = Path(sys.argv[1])
+    stage = sys.argv[2]
+    selected_pages = json.loads(sys.argv[3])
+
+    class ProgressLog(logging.Handler):
+        def emit(self, record):
+            message = record.getMessage()
+            if stage == "delay" and message.startswith("Waiting "):
+                (root / "ready").touch()
+            if message.startswith("Stopping downloads;"):
+                (root / "stopping").touch()
+
+    def preprocess(*args, page_uuids=None, **kwargs):
+        library = Mock(spec=BaseLibrary, library_name="Library_DSMO")
+        page_type = VSUPDocumentPage if stage == "stream" else DSMODocumentPage
+        document = Mock(source_url="https://example.com/doc")
+        document.pages = [
+            page_type(pid, f"https://example.com/doc?page={pid}", "https://example.com/api/", index, str(root / "out"))
+            for index, pid in enumerate(page_uuids or ["p1", "p2"], 1)
+        ]
+        library.documents = [document]
+        library.process_document.side_effect = partial(BaseLibrary.process_document, library)
+        return {"library": library}, [], 1
+
+    def get(url, **kwargs):
+        response = requests.Response()
+        response.status_code = 200
+        response.url = url
+        response._content_consumed = True
+        response._content = b'{"type": "image/jpeg"}' if url.endswith("/info/image") else b""
+        response.headers["Content-Type"] = "application/json" if url.endswith("/info/image") else "image/jpeg"
+        return response
+
+    def chunks(response, chunk_size):
+        yield b"first chunk"
+        (root / "ready").touch()
+        _wait_for_download_release(root)
+        yield b"second chunk"
+
+    delay = "60" if stage == "delay" else "0"
+    argv = [
+        "--config",
+        str(root / "config.toml"),
+        "--documents_file",
+        str(root / "documents.txt"),
+        "--output",
+        str(root / "out"),
+        "--download-delay-min",
+        delay,
+        "--download-delay-max",
+        delay,
+        "--dezoomify-path",
+        sys.executable,
+        "--dezoomify-args",
+        str(root / "tool.py"),
+    ]
+    if selected_pages is not None:
+        argv.extend(["--pages", *selected_pages])
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger().addHandler(ProgressLog())
+    with (
+        patch("document_retrieval.preprocess_documents", side_effect=preprocess),
+        patch("src.services.http_service.requests.get", side_effect=get),
+        patch.object(requests.Response, "iter_content", chunks),
+    ):
+        sys.exit(main(argv))
+
+
+@pytest.fixture
+def signal_cli(tmp_path):
+    """Start an isolated POSIX CLI group and clean up only its owned processes."""
+    if os.name == "nt":
+        pytest.skip("This integration fixture requires POSIX group signals; Windows signal setup is unit-tested")
+    processes = []
+
+    def start(stage, selected_pages=None):
+        root = tmp_path / str(len(processes))
+        root.mkdir()
+        (root / "config.toml").write_text("", encoding="utf-8")
+        (root / "documents.txt").write_text("https://example.com/doc\n", encoding="utf-8")
+        (root / "tool.py").write_text(
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "root = Path(__file__).parent\n"
+            "(root / 'ready').touch()\n"
+            "deadline = time.monotonic() + 15\n"
+            "while not (root / 'release').exists():\n"
+            "    if time.monotonic() >= deadline:\n"
+            "        raise TimeoutError('Test tool was not released')\n"
+            "    time.sleep(0.01)\n"
+            "Path(sys.argv[-1] + '.jpg').write_bytes(b'tool scan')\n",
+            encoding="utf-8",
+        )
+        command = [
+            sys.executable,
+            "-c",
+            "from test.fixtures import run_download_signal_cli; run_download_signal_cli()",
+            str(root),
+            stage,
+            json.dumps(selected_pages),
+        ]
+        process = subprocess.Popen(
+            command,
+            cwd=Path(__file__).resolve().parents[1],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        processes.append((process, root))
+
+        def wait_for_file(name):
+            deadline = time.monotonic() + 5
+            while not (root / name).exists():
+                if process.poll() is not None:
+                    raise AssertionError(process.communicate(timeout=5))
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f"CLI did not report {name}")
+                Event().wait(0.01)
+
+        def interrupt(signum=signal.SIGINT):
+            os.killpg(process.pid, signum)
+
+        def finish():
+            (root / "release").touch()
+            stdout, stderr = process.communicate(timeout=5)
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+        wait_for_file("ready")
+        return SimpleNamespace(
+            process=process,
+            root=root,
+            interrupt=interrupt,
+            finish=finish,
+            wait_for_stop=lambda: wait_for_file("stopping"),
+        )
+
+    try:
+        yield start
+    finally:
+        for process, root in processes:
+            (root / "release").touch()
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate(timeout=5)

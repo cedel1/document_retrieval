@@ -58,6 +58,24 @@ The final summary lists failed documents and page download counts. A document fa
 its properties file cannot be created. Existing document output directories are never overwritten. The command exits
 with status 1 if any document fails, or 0 when all documents succeed (or there are no URLs).
 
+### Stopping downloads
+
+During the download phase, Ctrl+C requests a graceful stop across all libraries. Pending page delays are interrupted
+without starting those downloads, and no further pages or documents are started. Already-active pages finish before
+the command exits with status 130. Repeated Ctrl+C presses do not force termination. Catchable SIGTERM requests the
+same stop on Linux/macOS, with exit status 143.
+
+Graceful Ctrl+C has the same behavior on Linux, macOS and Windows. SIGTERM is not a portable graceful-stop mechanism
+on Windows; an IDE Stop button may interrupt, terminate, or forcibly kill processes depending on its settings.
+Forced termination cannot guarantee cleanup. This behavior applies to downloads, not the earlier preprocessing phase.
+
+Existing timeouts are unchanged: dezoomify-rs has a five-minute execution timeout; HTTP has a 30-second request/read
+timeout, not a total page deadline. An active HTTP stream can therefore keep graceful shutdown waiting longer.
+Completed images are retained, and normal failed-download partial-file cleanup is unchanged. Stopping does not add
+resume support or permit reusing an existing document directory.
+
+### Running the command
+
 Commands run through `uv run`, which uses the project's `.venv` without manual activation.
 
 ```bash
@@ -129,6 +147,9 @@ accept `dezoomify_args`, `allow_insecure`, `images_subfolder`, `download_delay_m
 Each CLI delay bound overrides that bound in all library tables; the other bound keeps its usual precedence.
 Delays apply once before each page attempt (before the image-type lookup for Kramerius 7), not between tile requests
 inside dezoomify-rs. These are per-page delays, not a global rate limit across concurrent libraries.
+`BaseLibrary.process_document()` owns this pacing, including the first page and pages selected with `--pages`.
+Direct calls to `page.download()` or the low-level download services attempt immediately; their callers are responsible
+for pacing requests to the remote service.
 
 **Validation** is strict: unknown keys, unknown library tables, unknown keys inside a library table and invalid
 values or types (checked with the same rules as the command-line options) stop the program with an error.

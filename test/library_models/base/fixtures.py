@@ -6,6 +6,70 @@ import pytest
 
 from src.library_models.base.base_document import BaseDocument
 from src.library_models.base.base_document_page import BaseDocumentPage
+from src.library_models.base.base_library import BaseLibrary
+
+
+@pytest.fixture
+def page_delay():
+    """Record orchestration waits without sleeping in unrelated library tests."""
+    with patch("src.library_models.base.base_library.random_delay") as delay:
+        yield delay
+
+
+@pytest.fixture
+def concrete_library():
+    """A concrete base library for exercising document orchestration."""
+
+    class ConcreteLibrary(BaseLibrary):
+        server_urls = ["https://example.com/"]
+
+        def preprocess_document_from_url(
+            self, document_url, page_detail_url, output_dir="output", page_uuids=None, allow_insecure=False
+        ):
+            return {"source_url": document_url, "output_dir": output_dir, "page_uuids": page_uuids}
+
+    return ConcreteLibrary
+
+
+@pytest.fixture
+def dummy_page():
+    """A page that records immediate download attempts."""
+
+    class DummyPage:
+        def __init__(self):
+            self.called = []
+
+        def download(self, dezoomify_path, dezoomify_args, allow_insecure=False):
+            self.called.append((dezoomify_path, dezoomify_args, allow_insecure))
+            return True
+
+    return DummyPage
+
+
+@pytest.fixture
+def dummy_document(dummy_page):
+    """An in-memory document with no filesystem or network work."""
+
+    class DummyDocument:
+        def __init__(self):
+            self.source_url = "https://example.com/doc"
+            self.pages = [dummy_page()]
+            self.images_subfolder = None
+
+        def create_properties_file(self, dezoomify_path, dezoomify_args, allow_insecure=False):
+            return {
+                "dezoomify_path": dezoomify_path,
+                "dezoomify_args": dezoomify_args,
+                "allow_insecure": allow_insecure,
+            }
+
+    return DummyDocument
+
+
+@pytest.fixture
+def concrete_library_with_dummy_document(concrete_library, dummy_document, page_delay):
+    """A library/document pair with pacing recorded by the page_delay fixture."""
+    return concrete_library("https://example.com/"), dummy_document()
 
 
 @pytest.fixture

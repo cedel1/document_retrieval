@@ -1,76 +1,19 @@
 """Tests for the abstract base library implementation."""
 
-from unittest.mock import Mock
+from unittest.mock import Mock, call, patch
 
 import pytest
 
+from src.helpers.download_control import DownloadCancelled, download_session
 from src.library_models.base.base_library import BaseLibrary, PageDownloadResult
-from test.library_models.base.fixtures import print_mock
-
-
-@pytest.fixture
-def concrete_library():
-    """Fixture providing a concrete implementation of BaseLibrary for testing."""
-
-    class ConcreteLibrary(BaseLibrary):
-        server_urls = ["https://example.com/"]
-
-        def preprocess_document_from_url(
-            self, document_url: str, page_detail_url: str, output_dir: str = "output", page_uuids=None
-        ):
-            return {"source_url": document_url, "output_dir": output_dir, "page_uuids": page_uuids}
-
-    return ConcreteLibrary
-
-
-@pytest.fixture
-def dummy_page():
-    """Fixture providing a dummy page for testing."""
-
-    class DummyPage:
-        def __init__(self):
-            self.called = []
-
-        def download(
-            self,
-            dezoomify_path,
-            dezoomify_args,
-            allow_insecure=False,
-            *,
-            download_delay_min=1,
-            download_delay_max=10,
-        ):
-            self.called.append((dezoomify_path, dezoomify_args, allow_insecure))
-            self.delays = (download_delay_min, download_delay_max)
-            return True
-
-    return DummyPage
-
-
-@pytest.fixture
-def dummy_document(dummy_page):
-    """Fixture providing a dummy document for testing."""
-
-    class DummyDocument:
-        def __init__(self):
-            self.source_url = "https://example.com/doc"
-            self.pages = [dummy_page()]
-            self.images_subfolder = None
-
-        def create_properties_file(self, dezoomify_path, dezoomify_args, allow_insecure=False):
-            return {
-                "dezoomify_path": dezoomify_path,
-                "dezoomify_args": dezoomify_args,
-                "allow_insecure": allow_insecure,
-            }
-
-    return DummyDocument
-
-
-@pytest.fixture
-def concrete_library_with_dummy_document(concrete_library, dummy_document):
-    """Fixture providing a ``(library, document)`` pair of a concrete library and a dummy document."""
-    return concrete_library("https://example.com/"), dummy_document()
+from test.library_models.base.fixtures import (
+    concrete_library,
+    concrete_library_with_dummy_document,
+    dummy_document,
+    dummy_page,
+    page_delay,
+    print_mock,
+)
 
 
 def test_library_url_should_resolve_and_check_document_membership(concrete_library):
@@ -114,7 +57,9 @@ def test_process_document_should_pass_allow_insecure_to_pages(concrete_library_w
 
 
 @pytest.mark.parametrize("minimum, maximum", [(0, 0), (2, 4)])
-def test_process_document_should_pass_download_delays_to_pages(concrete_library_with_dummy_document, minimum, maximum):
+def test_process_document_should_apply_configured_page_delay(
+    concrete_library_with_dummy_document, page_delay, minimum, maximum
+):
     library, document = concrete_library_with_dummy_document
 
     library.process_document(
@@ -128,7 +73,54 @@ def test_process_document_should_pass_download_delays_to_pages(concrete_library_
         "/tmp/out",
     )
 
-    assert document.pages[0].delays == (minimum, maximum)
+    page_delay.assert_called_once_with(minimum, maximum)
+
+
+@pytest.mark.parametrize("first_succeeds", [True, False])
+def test_process_document_should_wait_between_completed_page_attempts(
+    concrete_library_with_dummy_document, page_delay, first_succeeds
+):
+    library, document = concrete_library_with_dummy_document
+    document.pages = [Mock(identifier="p1"), Mock(identifier="p2")]
+    document.pages[0].download.return_value = first_succeeds
+    document.pages[1].download.return_value = True
+    events = Mock()
+    events.attach_mock(page_delay, "wait")
+    events.attach_mock(document.pages[0].download, "first")
+    events.attach_mock(document.pages[1].download, "second")
+
+    library.process_document(document, {"dezoomify-path": "/tool", "dezoomify-args": []}, "out")
+
+    assert events.mock_calls == [
+        call.wait(1, 10),
+        call.first(dezoomify_path="/tool", dezoomify_args=[], allow_insecure=False),
+        call.wait(1, 10),
+        call.second(dezoomify_path="/tool", dezoomify_args=[], allow_insecure=False),
+    ]
+
+
+def test_process_document_should_not_start_properties_after_cancellation(concrete_library_with_dummy_document):
+    library, document = concrete_library_with_dummy_document
+
+    with download_session() as session, patch.object(document, "create_properties_file") as properties:
+        session.cancel()
+        with pytest.raises(DownloadCancelled):
+            library.process_document(document, {"dezoomify-path": "/tool", "dezoomify-args": []}, "out")
+
+    properties.assert_not_called()
+
+
+def test_process_document_should_not_download_when_page_wait_is_cancelled(
+    concrete_library_with_dummy_document, page_delay, caplog
+):
+    library, document = concrete_library_with_dummy_document
+    page_delay.side_effect = DownloadCancelled
+
+    with pytest.raises(DownloadCancelled):
+        library.process_document(document, {"dezoomify-path": "/tool", "dezoomify-args": []}, "out")
+
+    assert document.pages[0].called == []
+    assert "Unexpected error" not in caplog.text
 
 
 def test_get_document_base_server_url_should_raise_for_non_matching_url(concrete_library):

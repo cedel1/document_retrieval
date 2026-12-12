@@ -43,30 +43,6 @@ def test_check_dezoomify_rs_should_return_false_on_subprocess_error(subprocess_r
     assert DownloadService.check_dezoomify_rs("broken-rs") is False
 
 
-def test_random_delay_should_use_integer_delay_and_sleep():
-    with (
-        patch("src.services.download_service.random.randint", return_value=3) as randint,
-        patch("src.services.download_service.time.sleep") as sleep,
-    ):
-        DownloadService.random_delay(1, 10)
-
-    randint.assert_called_once_with(1, 10)
-    sleep.assert_called_once_with(3)
-
-
-def test_random_delay_should_not_sleep_when_disabled():
-    with patch("src.services.download_service.time.sleep") as sleep:
-        DownloadService.random_delay(0, 0)
-
-    sleep.assert_not_called()
-
-
-@pytest.mark.parametrize("minimum, maximum", [(1.0, 2), (True, 2), (1, 2.5), (-1, 2), (3, 2)])
-def test_random_delay_should_reject_invalid_bounds(minimum, maximum):
-    with pytest.raises(ValueError, match="non-negative integers"):
-        DownloadService.random_delay(minimum, maximum)
-
-
 def test_retrieve_dezoomified_image_should_return_false_when_binary_missing(
     dezoomify_missing, subprocess_run, image_url
 ):
@@ -91,7 +67,7 @@ def test_retrieve_dezoomified_image_should_run_dezoomify_with_args(dezoomify_ava
     )
 
     assert result is True
-    assert len(dezoomify_available.calls) == 1
+    dezoomify_available.assert_called_once_with("/opt/dezoomify-rs")
     assert subprocess_run.command == [
         "/opt/dezoomify-rs",
         "--largest",
@@ -104,13 +80,26 @@ def test_retrieve_dezoomified_image_should_run_dezoomify_with_args(dezoomify_ava
     assert subprocess_run.kwargs["timeout"] == 5 * 60
 
 
-@pytest.mark.parametrize("minimum, maximum", [(0, 0), (2, 4)])
-def test_retrieve_dezoomified_image_should_use_configured_download_delay(
-    dezoomify_available, subprocess_run, image_url, minimum, maximum
+@pytest.mark.parametrize(
+    "platform, option", [("linux", "start_new_session"), ("darwin", "start_new_session"), ("win32", "creationflags")]
+)
+def test_retrieve_dezoomified_image_should_isolate_console_interrupts(
+    dezoomify_available, subprocess_run, image_url, platform, option
 ):
-    assert DownloadService.retrieve_dezoomified_image(image_url, download_delay_min=minimum, download_delay_max=maximum)
+    with (
+        patch("src.services.download_service.sys.platform", platform),
+        patch.object(subprocess, "CREATE_NEW_PROCESS_GROUP", 512, create=True),
+    ):
+        DownloadService.retrieve_dezoomified_image(image_url)
 
-    assert dezoomify_available.calls == [((minimum, maximum), {})]
+    assert subprocess_run.kwargs[option] == (512 if platform == "win32" else True)
+
+
+def test_retrieve_dezoomified_image_should_not_apply_page_pacing(dezoomify_available, subprocess_run, image_url):
+    with patch("time.sleep") as sleep:
+        assert DownloadService.retrieve_dezoomified_image(image_url)
+
+    sleep.assert_not_called()
 
 
 def test_retrieve_dezoomified_image_should_return_false_on_timeout(dezoomify_available, subprocess_run, image_url):
