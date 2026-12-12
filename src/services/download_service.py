@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import logging
-import random
 import re
 import subprocess
-import time
+import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, TypedDict
 from urllib.parse import unquote, urlparse
 
 import requests
 
 from src.helper_services.base_getter import CertificateValidationError, SSL_ERROR_HINT
-from src.helpers.validators import is_non_negative_int
 from src.services.http_service import HttpService
 from src.settings.settings import ACCEPT_INVALID_CERTS_ARG
 
@@ -29,6 +27,20 @@ FULL_IMAGE_EXTENSIONS = {
     "image/gif": (".gif",),
     "image/bmp": (".bmp",),
 }
+
+
+class _DezoomifyProcessOptions(TypedDict, total=False):
+    """Typed console-isolation options for subprocess.run."""
+
+    creationflags: int
+    start_new_session: bool
+
+
+def _dezoomify_process_options() -> _DezoomifyProcessOptions:
+    """Let the coordinator own console interrupts while an active tool finishes."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
 
 
 def _is_certificate_discovery_failure(stderr: str) -> bool:
@@ -74,7 +86,9 @@ class DownloadService:
         """
         try:
             # pylint: disable-next=subprocess-run-check
-            result = subprocess.run([dezoomify_path, "--help"], capture_output=True, text=True, timeout=5)
+            result = subprocess.run(
+                [dezoomify_path, "--help"], capture_output=True, text=True, timeout=5, **_dezoomify_process_options()
+            )
             if result.returncode == 0:
                 return True
             logger.debug("dezoomify-rs --help returned non-zero: stdout=%s stderr=%s", result.stdout, result.stderr)
@@ -85,24 +99,6 @@ class DownloadService:
         except subprocess.SubprocessError as exc:
             logger.debug("Error running dezoomify-rs --help: %s", exc)
             return False
-
-    @staticmethod
-    def random_delay(min_seconds: int = 1, max_seconds: int = 10) -> None:
-        """Sleep for a random delay to avoid hammering the remote service.
-
-        Args:
-            min_seconds: Lower bound for the random delay in seconds.
-            max_seconds: Upper bound for the random delay in seconds.
-
-        Returns:
-            None: The method pauses execution for a random interval.
-        """
-        if not is_non_negative_int(min_seconds) or not is_non_negative_int(max_seconds) or min_seconds > max_seconds:
-            raise ValueError("Download delays must be non-negative integers with minimum <= maximum")
-        if max_seconds:
-            delay = random.randint(min_seconds, max_seconds)
-            logger.info("Waiting %d seconds before next download...", delay)
-            time.sleep(delay)
 
     @staticmethod
     # pylint: disable-next=too-many-locals
@@ -167,10 +163,8 @@ class DownloadService:
         allow_insecure: bool = False,
         *,
         document_url: Optional[str] = None,
-        download_delay_min: int = 1,
-        download_delay_max: int = 10,
     ) -> bool:
-        """Download the dezoomified image for one page UUID.
+        """Download one page immediately; document orchestration owns pacing.
 
         Args:
             properties_download_url: UUID of the page to download.
@@ -180,8 +174,6 @@ class DownloadService:
             allow_insecure: When True, ``--accept-invalid-certs`` is passed to dezoomify-rs (unless already
                 present in ``dezoomify_args``); otherwise certificates are validated, which is its default.
             document_url: Document or page URL used to identify certificate failures in warnings.
-            download_delay_min: Minimum integer seconds before downloading.
-            download_delay_max: Maximum integer seconds before downloading.
 
         Returns:
             bool: True when the image download succeeds, otherwise False.
@@ -200,7 +192,6 @@ class DownloadService:
         logger.info("Using dezoomify-rs to download image from: %s", properties_download_url)
 
         try:
-            DownloadService.random_delay(download_delay_min, download_delay_max)
             logger.debug("Dezoomify-args: %s", dezoomify_args)
             result = subprocess.run(
                 [dezoomify_path, *dezoomify_args, properties_download_url, output_base],
@@ -208,6 +199,7 @@ class DownloadService:
                 text=True,
                 check=False,
                 timeout=5 * 60,
+                **_dezoomify_process_options(),
             )
             if result.returncode == 0:
                 logger.info("Image with output base %s downloaded successfully.", output_base)

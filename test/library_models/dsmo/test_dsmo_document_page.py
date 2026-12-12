@@ -30,19 +30,17 @@ def test_get_page_url_should_build_correct_url_and_download_url(dsmo_document_pa
     )
 
 
-@pytest.mark.parametrize("minimum, maximum", [(1, 10), (0, 0), (2, 4)])
-def test_download_should_delegate_to_download_service(dsmo_document_page, minimum, maximum):
+@pytest.mark.parametrize("succeeded", [True, False])
+def test_download_should_delegate_to_download_service(dsmo_document_page, succeeded):
     with patch("src.library_models.dsmo.dsmo_document_page.DownloadService.retrieve_dezoomified_image") as retrieve:
-        retrieve.return_value = True
+        retrieve.return_value = succeeded
         result = dsmo_document_page.download(
             dezoomify_path="/tool/dezoomify-rs",
             dezoomify_args=["--largest"],
             allow_insecure=True,
-            download_delay_min=minimum,
-            download_delay_max=maximum,
         )
 
-    assert result is True
+    assert result is succeeded
     retrieve.assert_called_once_with(
         "https://example.com/detail/search/zoomify/page-uuid/ImageProperties.xml",
         str(dsmo_document_page.output_base),
@@ -50,6 +48,4 @@ def test_download_should_delegate_to_download_service(dsmo_document_page, minimu
         ["--largest"],
         True,
         document_url=dsmo_document_page.page_url,
-        download_delay_min=minimum,
-        download_delay_max=maximum,
     )
