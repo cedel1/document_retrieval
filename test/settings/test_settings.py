@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from src.helpers.exceptions import ConfigError
 from src.settings.settings import (
-    ConfigError,
     Settings,
     find_config,
     load_config,

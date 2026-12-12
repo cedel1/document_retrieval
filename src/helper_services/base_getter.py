@@ -8,6 +8,8 @@ from urllib.parse import urlparse
 import urllib3
 from abcmeta import ABC, abstractmethod
 
+from src.helpers.exceptions import CertificateValidationError
+
 PageSearch = dict[str, Any]
 MetadataSearch = str | list[str] | list[str | list[int]]
 
@@ -20,10 +22,6 @@ SSL_ERROR_HINT = (
     "disables validation, which permits interception or spoofing. Alternatively, contact the server owner "
     "to fix the certificate."
 )
-
-
-class CertificateValidationError(ValueError):
-    """A certificate verification failure already reported to the user."""
 
 
 def is_certificate_verification_error(error: BaseException) -> bool:

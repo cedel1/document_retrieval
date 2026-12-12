@@ -334,8 +334,8 @@ def signal_cli(tmp_path):
                     raise AssertionError(f"CLI did not report {name}")
                 Event().wait(0.01)
 
-        def interrupt(signum=signal.SIGINT):
-            os.killpg(process.pid, signum)
+        def interrupt(signal_number=signal.SIGINT):
+            os.killpg(process.pid, signal_number)
 
         def finish():
             (root / "release").touch()

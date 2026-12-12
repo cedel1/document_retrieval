@@ -4,7 +4,8 @@ import logging
 import re
 from typing import Any, Literal, overload
 
-from src.helper_services.base_getter import CertificateValidationError, MetadataSearch, PageSearch
+from src.helper_services.base_getter import MetadataSearch, PageSearch
+from src.helpers.exceptions import CertificateValidationError
 from .base_server import BaseServerType
 
 MSG_ERROR_IN_METHOD = "Error in %s method: %s"

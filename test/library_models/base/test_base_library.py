@@ -4,7 +4,8 @@ from unittest.mock import Mock, call, patch
 
 import pytest
 
-from src.helpers.download_control import DownloadCancelled, download_session
+from src.helpers.download_control import download_session
+from src.helpers.exceptions import DownloadCancelled
 from src.library_models.base.base_library import BaseLibrary, PageDownloadResult
 from test.library_models.base.fixtures import (
     concrete_library,

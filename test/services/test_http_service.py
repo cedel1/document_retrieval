@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from src.helper_services.base_getter import CertificateValidationError
+from src.helpers.exceptions import CertificateValidationError
 from src.services.http_service import HttpService
 from test.library_models.vsup.fixtures import DOCUMENT_URL, http_response
 

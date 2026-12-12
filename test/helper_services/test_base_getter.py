@@ -9,12 +9,12 @@ import urllib3
 
 from src.helper_services.base_getter import (
     BaseGetterMethod,
-    CertificateValidationError,
     MetadataSearch,
     PageSearch,
     is_certificate_verification_error,
 )
 from src.helper_services.simple_dom_getter import SimpleDomGetterMethod
+from src.helpers.exceptions import CertificateValidationError
 
 
 @pytest.fixture

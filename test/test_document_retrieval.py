@@ -24,10 +24,10 @@ from document_retrieval import (
     build_additional_args,
     main,
 )
-from src.helper_services.base_getter import CertificateValidationError
-from src.helpers.download_control import DownloadCancelled, DownloadSession
+from src.helpers.download_control import DownloadSession
+from src.helpers.exceptions import CertificateValidationError, ConfigError, DownloadCancelled
 from src.library_models.base.base_library import PageDownloadResult
-from src.settings.settings import ConfigError, Settings
+from src.settings.settings import Settings
 from .fixtures import (
     mock_library,
     mock_document,
@@ -693,11 +693,11 @@ def test_main_should_stop_remaining_documents_after_active_pages_finish(library_
 
 
 @pytest.mark.parametrize("selected_pages", [None, ["p1", "p2"]], ids=["discovered", "explicit"])
-@pytest.mark.parametrize("signum, expected_status", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
-def test_main_should_cancel_pending_page_delays(signal_cli, selected_pages, signum, expected_status):
+@pytest.mark.parametrize("signal_number, expected_status", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_main_should_cancel_pending_page_delays(signal_cli, selected_pages, signal_number, expected_status):
     cli = signal_cli("delay", selected_pages)
 
-    cli.interrupt(signum)
+    cli.interrupt(signal_number)
     result = cli.finish()
 
     assert result.returncode == expected_status, result.stderr

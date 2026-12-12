@@ -10,11 +10,11 @@ from unittest.mock import patch
 import pytest
 
 from src.helpers.download_control import (
-    DownloadCancelled,
     check_cancelled,
     download_session,
     random_delay,
 )
+from src.helpers.exceptions import DownloadCancelled
 from test.helpers.fixtures import delay_clock, waiting_session
 
 
@@ -109,14 +109,14 @@ def test_download_session_should_restore_context_after_exit(fails):
 @pytest.mark.parametrize("fails", [False, True])
 def test_download_session_should_restore_signal_handlers_after_exit(fails):
     signals = [signal.SIGINT] if os.name == "nt" else [signal.SIGINT, signal.SIGTERM]
-    handlers = {signum: signal.getsignal(signum) for signum in signals}
+    handlers = {signal_number: signal.getsignal(signal_number) for signal_number in signals}
 
     with pytest.raises(RuntimeError) if fails else nullcontext():
         with download_session():
             if fails:
                 raise RuntimeError("session failed")
 
-    assert {signum: signal.getsignal(signum) for signum in signals} == handlers
+    assert {signal_number: signal.getsignal(signal_number) for signal_number in signals} == handlers
 
 
 @pytest.mark.parametrize(
@@ -131,7 +131,7 @@ def test_download_session_should_install_only_supported_signal_handlers(os_name,
         with download_session() as session:
             installed = [call.args for call in install.call_args_list]
 
-    assert installed == [(signum, session.request_stop) for signum in signals]
+    assert installed == [(signal_number, session.request_stop) for signal_number in signals]
 
 
 def test_download_session_should_isolate_nested_cancellation():
