@@ -12,7 +12,8 @@ from urllib.parse import unquote, urlparse
 
 import requests
 
-from src.helper_services.base_getter import CertificateValidationError, SSL_ERROR_HINT
+from src.helper_services.base_getter import SSL_ERROR_HINT
+from src.helpers.exceptions import CertificateValidationError
 from src.services.http_service import HttpService
 from src.settings.settings import ACCEPT_INVALID_CERTS_ARG
 

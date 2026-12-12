@@ -19,13 +19,12 @@ from typing import Dict, Optional, Sequence
 
 from pathvalidate.argparse import validate_filepath_arg
 
-from src.helper_services.base_getter import CertificateValidationError
-from src.helpers.download_control import DownloadCancelled, check_cancelled, download_session
+from src.helpers.download_control import check_cancelled, download_session
+from src.helpers.exceptions import CertificateValidationError, ConfigError, DownloadCancelled
 from src.helpers.validators import validate_non_negative_int, validate_positive_int
 from src.library_models.base.base_library import BaseLibrary, PageDownloadResult
 from src.library_models.factories.library_factory import LibraryFactory
 from src.settings.settings import (
-    ConfigError,
     Settings,
     find_config,
     load_config,

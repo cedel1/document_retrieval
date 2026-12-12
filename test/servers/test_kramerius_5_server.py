@@ -5,8 +5,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from src.helper_services.base_getter import CertificateValidationError
 from src.helper_services.rest_api_getter import RestApiGetterMethod
+from src.helpers.exceptions import CertificateValidationError
 from src.servers.kramerius_5_server import Kramerius5ServerType
 from test.servers.fixtures import (
     document_url,

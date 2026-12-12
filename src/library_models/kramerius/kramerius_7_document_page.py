@@ -3,7 +3,7 @@
 import logging
 from typing import Optional
 
-from src.helper_services.base_getter import CertificateValidationError
+from src.helpers.exceptions import CertificateValidationError
 from src.library_models.kramerius.kramerius_document_page import KrameriusDocumentPage
 from src.services.download_service import DownloadService, FULL_IMAGE_EXTENSIONS
 from src.services.http_service import HttpService

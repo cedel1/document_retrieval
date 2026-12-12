@@ -13,19 +13,12 @@ from threading import Event, current_thread, main_thread
 from types import FrameType
 from typing import Iterator
 
+from src.helpers.exceptions import DownloadCancelled
 from src.helpers.validators import is_non_negative_int
 
 logger = logging.getLogger(__name__)
 
 _current_session: ContextVar[DownloadSession | None] = ContextVar("download_session", default=None)
-
-
-class DownloadCancelled(Exception):
-    """Orchestration stopped without treating skipped pages as download failures."""
-
-    def __init__(self, signum: int = signal.SIGINT) -> None:
-        super().__init__("Download processing cancelled")
-        self.exit_code = 128 + signum
 
 
 class DownloadSession:
@@ -40,10 +33,10 @@ class DownloadSession:
         """Include signal requests that the coordinator has not broadcast yet."""
         return self._signal_number is not None or self._cancelled.is_set()
 
-    def request_stop(self, signum: int, _frame: FrameType | None = None) -> None:
+    def request_stop(self, signal_number: int, _frame: FrameType | None = None) -> None:
         """Record a signal without taking locks or interrupting an active page."""
         if self._signal_number is None:
-            self._signal_number = signum
+            self._signal_number = signal_number
 
     def cancel(self) -> None:
         """Wake delayed workers; further requests leave graceful shutdown unchanged."""
@@ -79,12 +72,12 @@ def download_session() -> Iterator[DownloadSession]:
     try:
         if current_thread() is main_thread():
             signals = (signal.SIGINT,) if os.name == "nt" else (signal.SIGINT, signal.SIGTERM)
-            for signum in signals:
-                previous_handlers[signum] = signal.signal(signum, session.request_stop)
+            for signal_number in signals:
+                previous_handlers[signal_number] = signal.signal(signal_number, session.request_stop)
         yield session
     finally:
-        for signum, handler in previous_handlers.items():
-            signal.signal(signum, handler)
+        for signal_number, handler in previous_handlers.items():
+            signal.signal(signal_number, handler)
         _current_session.reset(token)
 
 

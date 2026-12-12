@@ -26,6 +26,7 @@ from typing import Any, Callable, Iterable, Optional
 from pathvalidate import ValidationError, validate_filename
 from pathvalidate.argparse import validate_filepath_arg
 
+from src.helpers.exceptions import ConfigError
 from src.helpers.validators import (
     is_integer,
     is_non_empty_string,
@@ -49,10 +50,6 @@ ACCEPT_INVALID_CERTS_ARG = "--accept-invalid-certs"
 LIBRARY_KEYS = frozenset(
     {"dezoomify_args", "allow_insecure", "images_subfolder", "download_delay_min", "download_delay_max"}
 )
-
-
-class ConfigError(ValueError):
-    """Raised when the configuration file is missing, unreadable or invalid."""
 
 
 def _validate_non_negative_int(key: str, value: Any) -> int:

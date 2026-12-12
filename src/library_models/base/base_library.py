@@ -7,7 +7,8 @@ from abc import ABC, abstractmethod, ABCMeta
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
-from src.helpers.download_control import DownloadCancelled, check_cancelled, random_delay
+from src.helpers.download_control import check_cancelled, random_delay
+from src.helpers.exceptions import DownloadCancelled
 from src.helpers.singleton import Singleton, SingletonMeta
 from src.library_models.base.base_document import BaseDocument
 from src.servers.base_server import BaseServerType
