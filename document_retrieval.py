@@ -99,7 +99,11 @@ def get_library_document(document_url, output_dir, page_uuids, library_class, al
 
 
 def configure_worker_logging(verbose: bool) -> None:
-    """Configure logging in workers started without inherited logging handlers."""
+    """Configure logging in workers started without inherited logging handlers.
+
+    Args:
+        verbose: Whether to enable debug logging; otherwise informational logging is used.
+    """
     logging.basicConfig(
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         level=logging.DEBUG if verbose else logging.INFO,
@@ -109,7 +113,7 @@ def configure_worker_logging(verbose: bool) -> None:
 def preprocess_documents(
     documents_file_path: Path,
     output_dir: str = "output",
-    page_uuids: list[str] = None,
+    page_uuids: list[str] | None = None,
     processes: int | None = None,
     settings: Optional[Settings] = None,
 ) -> tuple[Dict[str, BaseLibrary], list[str], int]:
@@ -130,7 +134,9 @@ def preprocess_documents(
         settings: Resolved settings; selects the per-library ``allow_insecure`` value (defaults apply when omitted).
 
     Returns:
-        The libraries, failed document URLs, and number of input URLs.
+        A tuple ``(libraries, failed_urls, input_count)`` where ``libraries`` maps each library's string
+        representation to its instance, ``failed_urls`` contains URLs whose library or document preprocessing
+        failed, and ``input_count`` is the number of URLs read from the input file.
     """
     libraries: Dict[str, BaseLibrary] = {}
     failed_urls: list[str] = []
@@ -202,9 +208,13 @@ def process_library_documents(
             written.
 
     Returns:
-        Failed document URLs and their page outcomes, if processing reached page downloads.
+        A list of ``(source_url, result)`` entries for documents with failed or unattempted pages. ``result`` is
+        the page outcome when processing reached page downloads, or ``None`` when an exception prevented it.
+
+    Raises:
+        DownloadCancelled: If cancellation is requested before or during document processing.
     """
-    failed_documents = []
+    failed_documents: list[tuple[str, PageDownloadResult | None]] = []
     for library_document in library.documents:
         check_cancelled()
         try:
@@ -327,7 +337,22 @@ def build_additional_args(settings: Settings, library_name: str) -> dict:
 def process_libraries(
     libraries: Sequence[BaseLibrary], settings: Settings
 ) -> list[tuple[str, PageDownloadResult | None]]:
-    """Download nonempty libraries concurrently, returning failures in library order."""
+    """Download the documents of nonempty libraries concurrently.
+
+    One worker is submitted per library containing documents; empty libraries are skipped. Documents within a
+    library are processed sequentially, while libraries run in parallel. Results are collected in the original
+    library order rather than completion order.
+
+    Args:
+        libraries: Libraries whose preprocessed documents should be downloaded.
+        settings: Resolved settings used to build per-library processing arguments and locate the output directory.
+
+    Returns:
+        Failed document URLs and their page outcomes in library order.
+
+    Raises:
+        DownloadCancelled: If the download session is cancelled while submitting or waiting for library workers.
+    """
     download_libraries = [library for library in libraries if library.documents]
     if not download_libraries:
         return []
@@ -358,6 +383,100 @@ def process_libraries(
     return failed_documents
 
 
+def build_settings(argv: Optional[Sequence[str]] = None) -> Settings:
+    """Build resolved settings from command-line arguments and the optional config file.
+
+    Parses the command line, locates and validates the config file, and merges both using the precedence
+    command line > ``[library.<library_name>]`` table > top-level config > defaults. Also configures logging.
+
+    Args:
+        argv: Command-line arguments without the program name; ``None`` reads ``sys.argv``.
+
+    Returns:
+        The resolved settings with ``documents_file`` set.
+
+    Raises:
+        ConfigError: If the config file is missing (when given explicitly), unreadable, or invalid.
+        SystemExit: If command-line arguments are invalid or no documents file is configured.
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    known_libraries = [library_class.library_name for library_class in LibraryFactory.library_classes]
+    config_path = find_config(args.config, SCRIPT_DIR)
+    config = load_config(config_path, known_libraries) if config_path else None
+    settings = resolve_settings(args, config)
+
+    logging.basicConfig(
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        level=logging.DEBUG if settings.verbose else logging.INFO,
+    )
+    if config_path:
+        logger.debug("Using config file %s", config_path)
+    else:
+        logger.debug("No config file found; using command-line options only")
+
+    if not settings.documents_file:
+        # parser.error() raises SystemExit with code 2, which is the standard exit code for command-line usage errors
+        parser.error("documents_file must be set with --documents_file or in the config file")
+
+    return settings
+
+
+def create_output_directory(settings: Settings) -> None:
+    """Create the configured base output directory if it does not exist.
+
+    Args:
+        settings: Resolved settings containing the output directory path.
+
+    Raises:
+        OSError: If the output directory cannot be created.
+    """
+    Path(settings.output).mkdir(parents=True, exist_ok=True)
+
+
+def process_documents(failed_urls: list, settings: Settings, libraries) -> list[tuple[str, PageDownloadResult | None]]:
+    """Process preprocessed documents and collect preprocessing and download failures.
+
+    Args:
+        failed_urls: URLs that failed during library creation or document preprocessing.
+        settings: Resolved settings used to process the libraries.
+        libraries: Mapping of library names to library instances.
+
+    Returns:
+        Failed preprocessing URLs paired with ``None``, followed by failures from library processing.
+
+    Raises:
+        DownloadCancelled: If library processing is cancelled.
+    """
+    failed_documents: list[tuple[str, PageDownloadResult | None]] = [(url, None) for url in failed_urls]
+    failed_documents.extend(process_libraries(list(libraries.values()), settings))
+
+    return failed_documents
+
+
+def log_result_errors(failed_documents: list[tuple[str, PageDownloadResult | None]]) -> None:
+    """Log a summary of failed documents.
+
+    Args:
+        failed_documents: Failed document URLs and their outcomes. ``result`` is ``None`` when processing failed
+            before page downloads, otherwise a :class:`PageDownloadResult` with success, failure, and
+            unattempted counts.
+    """
+    logger.warning("Some documents failed to process:")
+    for url, result in failed_documents:
+        if result is None:
+            logger.warning("  %s", url)
+        else:
+            logger.warning(
+                "  %s: %d succeeded, %d failed, %d not attempted",
+                url,
+                result.succeeded,
+                result.failed,
+                result.unattempted,
+            )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Main entry point: parse CLI args, merge the optional config file and process multiple documents.
 
@@ -379,29 +498,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ConfigError: If the config file is missing (when given explicitly) or invalid.
         SystemExit: If no documents file is set on the command line or in the config file.
     """
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    known_libraries = [library_class.library_name for library_class in LibraryFactory.library_classes]
-    config_path = find_config(args.config, SCRIPT_DIR)
-    config = load_config(config_path, known_libraries) if config_path else None
-    settings = resolve_settings(args, config)
-
-    logging.basicConfig(
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        level=logging.DEBUG if settings.verbose else logging.INFO,
-    )
-    if config_path:
-        logger.debug("Using config file %s", config_path)
-    else:
-        logger.debug("No config file found; using command-line options only")
-
-    if not settings.documents_file:
-        parser.error("documents_file must be set with --documents_file or in the config file")
+    # Build settings
+    settings = build_settings(argv)  # raises exception or exits if there is an error
 
     # Create base output directory
-    Path(settings.output).mkdir(parents=True, exist_ok=True)
+    create_output_directory(settings)
 
+    # preprocess documents
     libraries, failed_urls, input_count = preprocess_documents(
         Path(settings.documents_file),
         output_dir=settings.output,
@@ -409,29 +512,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         processes=settings.processes,
         settings=settings,
     )
+
     if not input_count:
         return 0
 
-    failed_documents: list[tuple[str, PageDownloadResult | None]] = [(url, None) for url in failed_urls]
+    # Actually get the preprocessed documents
     try:
-        failed_documents.extend(process_libraries(list(libraries.values()), settings))
+        failed_documents = process_documents(failed_urls, settings, libraries)
     except DownloadCancelled as cancelled:
         return cancelled.exit_code
 
     if failed_documents:
-        logger.warning("Some documents failed to process:")
-        for url, result in failed_documents:
-            if result is None:
-                logger.warning("  %s", url)
-            else:
-                logger.warning(
-                    "  %s: %d succeeded, %d failed, %d not attempted",
-                    url,
-                    result.succeeded,
-                    result.failed,
-                    result.unattempted,
-                )
+        log_result_errors(failed_documents)
         return 1
+
     logger.info("All documents processed successfully.")
     return 0
 

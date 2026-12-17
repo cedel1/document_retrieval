@@ -7,7 +7,7 @@ import sys
 from multiprocessing.pool import AsyncResult
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import ANY, Mock, patch, MagicMock
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import pytest
 
@@ -16,13 +16,17 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 # Import the functions to test
 from document_retrieval import (
+    build_additional_args,
+    build_parser,
+    build_settings,
+    create_output_directory,
     get_document_urls,
     get_library_document,
-    preprocess_documents,
-    process_library_documents,
-    build_parser,
-    build_additional_args,
+    log_result_errors,
     main,
+    preprocess_documents,
+    process_documents,
+    process_library_documents,
 )
 from src.helpers.download_control import DownloadSession
 from src.helpers.exceptions import CertificateValidationError, ConfigError, DownloadCancelled
@@ -842,3 +846,181 @@ def test_build_parser_should_reject_invalid_images_subfolder(value, capsys):
         parser.parse_args(["--images-subfolder", value])
 
     assert "--images-subfolder" in capsys.readouterr().err
+
+
+def test_build_settings_should_return_resolved_settings_without_config_file():
+    settings = Settings(documents_file="documents.txt")
+
+    with (
+        patch("document_retrieval.find_config", return_value=None),
+        patch("document_retrieval.load_config") as load_config,
+        patch("document_retrieval.resolve_settings", return_value=settings) as resolve_settings,
+        patch("document_retrieval.logging.basicConfig") as basic_config,
+    ):
+        result = build_settings(["--documents_file", "documents.txt"])
+
+    assert result is settings
+    load_config.assert_not_called()
+    resolve_settings.assert_called_once()
+    assert resolve_settings.call_args.args[1] is None
+    assert basic_config.call_args.kwargs["level"] == logging.INFO
+
+
+def test_build_settings_should_load_config_and_known_libraries():
+    settings = Settings(documents_file="documents.txt", verbose=True)
+    config_path = Path("settings.toml")
+    config = {"documents_file": "documents.txt"}
+
+    with (
+        patch("document_retrieval.find_config", return_value=config_path),
+        patch("document_retrieval.load_config", return_value=config) as load_config,
+        patch("document_retrieval.resolve_settings", return_value=settings) as resolve_settings,
+        patch("document_retrieval.logging.basicConfig") as basic_config,
+    ):
+        result = build_settings(["--config", str(config_path)])
+
+    assert result is settings
+    assert "Library_DSMO" in load_config.call_args.args[1]
+    assert load_config.call_args.args[0] == config_path
+    assert resolve_settings.call_args.args[1] is config
+    assert basic_config.call_args.kwargs["level"] == logging.DEBUG
+
+
+def test_build_settings_should_exit_when_documents_file_is_missing():
+    with (
+        patch("document_retrieval.find_config", return_value=None),
+        patch("document_retrieval.resolve_settings", return_value=Settings()),
+        patch("document_retrieval.build_parser") as mock_build_parser,
+    ):
+        mock_build_parser.return_value.parse_args.return_value = Mock(config=None)
+        mock_build_parser.return_value.error.side_effect = SystemExit(2)
+
+        with pytest.raises(SystemExit):
+            build_settings([])
+
+    mock_build_parser.return_value.error.assert_called_once_with(
+        "documents_file must be set with --documents_file or in the config file"
+    )
+
+
+def test_create_output_directory_should_create_nested_directories(tmp_path):
+    output_dir = tmp_path / "parent" / "output"
+    settings = Settings(output=str(output_dir))
+
+    create_output_directory(settings)
+
+    assert output_dir.is_dir()
+
+
+def test_create_output_directory_should_allow_existing_directory(tmp_path):
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    settings = Settings(output=str(output_dir))
+
+    create_output_directory(settings)
+
+    assert output_dir.is_dir()
+
+
+def test_process_documents_should_combine_preprocessing_and_processing_failures():
+    settings = Settings()
+    libraries = {"first": Mock(), "second": Mock()}
+    processing_failure = ("https://example.com/doc", PageDownloadResult(1, 1))
+
+    with patch("document_retrieval.process_libraries", return_value=[processing_failure]) as process_libraries:
+        result = process_documents(["https://example.com/failed"], settings, libraries)
+
+    assert result == [("https://example.com/failed", None), processing_failure]
+    process_libraries.assert_called_once_with(list(libraries.values()), settings)
+
+
+def test_process_documents_should_propagate_cancellation():
+    with patch("document_retrieval.process_libraries", side_effect=DownloadCancelled):
+        with pytest.raises(DownloadCancelled):
+            process_documents([], Settings(), {})
+
+
+def test_log_result_errors_should_log_preprocessing_failure_without_result(caplog):
+    with caplog.at_level(logging.WARNING):
+        log_result_errors([("https://example.com/failed", None)])
+
+    assert "Some documents failed to process:" in caplog.text
+    assert "https://example.com/failed" in caplog.text
+
+
+def test_log_result_errors_should_log_page_result_counts(caplog):
+    with caplog.at_level(logging.WARNING):
+        log_result_errors([("https://example.com/doc", PageDownloadResult(8, 1, 1))])
+
+    assert "https://example.com/doc: 8 succeeded, 1 failed, 1 not attempted" in caplog.text
+
+
+def test_main_should_call_extracted_methods_in_order():
+    settings = Settings(documents_file="documents.txt", output="out", pages=["p1"], processes=2)
+    libraries = {"library": Mock()}
+    failed_documents = [("https://example.com/failed", None)]
+
+    with (
+        patch("document_retrieval.build_settings", return_value=settings) as mock_build_settings,
+        patch("document_retrieval.create_output_directory") as mock_create_output_directory,
+        patch("document_retrieval.preprocess_documents", return_value=(libraries, ["failed"], 1)) as preprocess,
+        patch("document_retrieval.process_documents", return_value=failed_documents) as mock_process_documents,
+        patch("document_retrieval.log_result_errors") as mock_log_result_errors,
+    ):
+        calls = Mock()
+        for name, mock in (
+            ("build_settings", mock_build_settings),
+            ("create_output_directory", mock_create_output_directory),
+            ("preprocess_documents", preprocess),
+            ("process_documents", mock_process_documents),
+            ("log_result_errors", mock_log_result_errors),
+        ):
+            calls.attach_mock(mock, name)
+
+        assert main(["--documents_file", "documents.txt"]) == 1
+
+    assert calls.mock_calls == [
+        call.build_settings(["--documents_file", "documents.txt"]),
+        call.create_output_directory(settings),
+        call.preprocess_documents(
+            Path("documents.txt"),
+            output_dir="out",
+            page_uuids=["p1"],
+            processes=2,
+            settings=settings,
+        ),
+        call.process_documents(["failed"], settings, libraries),
+        call.log_result_errors(failed_documents),
+    ]
+
+
+def test_main_should_not_process_documents_when_input_is_empty():
+    settings = Settings(documents_file="documents.txt")
+
+    with (
+        patch("document_retrieval.build_settings", return_value=settings),
+        patch("document_retrieval.create_output_directory"),
+        patch("document_retrieval.preprocess_documents", return_value=({}, [], 0)),
+        patch("document_retrieval.process_documents") as mock_process_documents,
+        patch("document_retrieval.log_result_errors") as mock_log_result_errors,
+    ):
+        assert main([]) == 0
+
+    mock_process_documents.assert_not_called()
+    mock_log_result_errors.assert_not_called()
+
+
+def test_main_should_return_cancellation_exit_code_without_logging_failures():
+    settings = Settings(documents_file="documents.txt")
+    cancelled = DownloadCancelled(signal.SIGTERM)
+
+    with (
+        patch("document_retrieval.build_settings", return_value=settings),
+        patch("document_retrieval.create_output_directory"),
+        patch("document_retrieval.preprocess_documents", return_value=({}, [], 1)),
+        patch("document_retrieval.process_documents", side_effect=cancelled),
+        patch("document_retrieval.log_result_errors") as mock_log_result_errors,
+    ):
+        assert main([]) == 143
+
+    mock_log_result_errors.assert_not_called()
