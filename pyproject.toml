@@ -9,7 +9,7 @@ dependencies = [
     "requests>=2.34.2",
     "responses>=0.26.3",
     "selenium>=4.55.0",
-    "urllib3>=2.8.0",
+    "urllib3>=2.8.1",
     "abcmeta>=2.2.1",
     "typing-extensions>=4.16.0",
 ]
